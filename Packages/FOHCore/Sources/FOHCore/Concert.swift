@@ -49,14 +49,15 @@ public struct ConcertInfo: Codable, Hashable, Sendable {
             self.sends = sends
         }
 
-        /// The app strip kind this concert strip becomes, or nil for strips the mixer doesn't show (instruments).
+        /// The app strip kind this concert strip becomes, or nil for one the mixer can't show.
         public var stripKind: StripKind? {
             switch kind {
             case .audioInput: return .input
+            case .instrument: return .instrument
             case .aux: return .fx
             case .output: return .output
             case .master: return .master
-            case .instrument, .unknown: return nil
+            case .unknown: return nil
             }
         }
 
@@ -105,9 +106,12 @@ extension ProcessingSources {
 
 extension ShowConfig {
     /// Merge a concert scan into this show without moving anything the user already has:
-    /// strips match by MainStage strip name and keep their slot, name and colour; new strips take the next free
-    /// slot; strips no longer in the concert are kept (the user may have added them by hand); patches are
-    /// replaced; sends are flagged by whether an aux strip in the concert is fed by their bus.
+    /// strips match by MainStage strip name and keep their slot, name and colour; a strip renamed in MainStage keeps
+    /// its slot too (see `renamedStrip`); new strips take the next free slot; strips no longer in the concert are kept
+    /// (the user may have added them by hand); patches are replaced; sends are flagged by whether an aux strip in the
+    /// concert is fed by their bus. Patch-level strips of the same kind and name in several patches (a "Pads" in every
+    /// song) become one strip that knows all its patches (`MainStageLink.patchNames`): the iPad shows it while one of
+    /// them is selected, and MainStage maps its controls in each.
     public func merged(with concert: ConcertInfo) -> ShowConfig {
         var show = self
         show.name = concert.name
@@ -115,11 +119,31 @@ extension ShowConfig {
         let palette: [ChannelColor] = [.cyan, .yellow, .green, .magenta, .red, .blue]
         var paletteIndex = show.strips.filter { $0.ref.kind == .input }.count
 
+        var scenes: [String: [String]] = [:]   // "kind/name" → patches with that strip, in concert order
+        for cs in concert.strips where cs.level == .patch {
+            guard let kind = cs.stripKind, let patch = cs.patchName else { continue }
+            scenes["\(kind.rawValue)/\(cs.name)", default: []].append(patch)
+        }
+        var merged = Set<String>()
+        var added: [String] = []
         for cs in concert.strips {
             guard let kind = cs.stripKind else { continue }
-            let link = MainStageLink(stripName: cs.name, level: cs.level, patchName: cs.patchName)
+            var link = MainStageLink(stripName: cs.name, level: cs.level, patchName: cs.patchName)
+            if cs.level == .patch {
+                let key = "\(kind.rawValue)/\(cs.name)"
+                guard merged.insert(key).inserted else { continue }   // the strip's first patch stands for the rest
+                if let all = scenes[key], all.count > 1 { link.patchNames = all }
+            }
             let io = kind == .input || kind == .fx ? cs.input : cs.output
-            if let i = show.strips.firstIndex(where: { $0.mainStage?.stripName == cs.name && $0.ref.kind == kind }) {
+            var match = show.strips.firstIndex(where: { $0.mainStage?.stripName == cs.name && $0.ref.kind == kind && $0.mainStage?.level == cs.level })
+                ?? show.strips.firstIndex(where: { $0.mainStage?.stripName == cs.name && $0.ref.kind == kind })
+            if match == nil, let i = show.renamedStrip(for: cs, kind: kind, io: io, in: concert) {
+                let old = show.strips[i].mainStage?.stripName
+                if show.strips[i].name == old { show.strips[i].name = cs.name }
+                for s in show.sends.indices where show.sends[s].name == old { show.sends[s].name = cs.name }
+                match = i
+            }
+            if let i = match {
                 var strip = show.strips[i]
                 let chainChanged = strip.plugins.map(\.name) != cs.plugins.map(\.name)
                 strip.mainStage = link
@@ -136,14 +160,24 @@ extension ShowConfig {
                 let color: ChannelColor
                 switch kind {
                 case .input: color = palette[paletteIndex % palette.count]; paletteIndex += 1
+                case .instrument: color = .green
                 case .fx: color = .blue
                 case .output, .master: color = .white
                 }
                 show.strips.append(Strip(ref: ref, name: cs.name, color: color, stereo: cs.stereo, mainStage: link,
                                          hardwareIO: io, plugins: cs.plugins, processing: .suggested(for: cs.plugins)))
+                added.append(ref.key)
             }
         }
         show.strips.sort { $0.ref < $1.ref }
+
+        // FX returns get FOH Meter automatically: every one without it the first time, then new ones. A strip leaves
+        // the queue once it has the plugin (or is gone).
+        let unmetered = show.strips.filter { $0.ref.kind == .fx && $0.mainStage != nil && !$0.hasFOHMeter }.map(\.ref.key)
+        let queue = show.meterQueue.map { $0 + unmetered.filter(added.contains) } ?? unmetered
+        show.meterQueue = queue.reduce(into: [String]()) { out, key in
+            if unmetered.contains(key), !out.contains(key) { out.append(key) }
+        }
 
         let fedBuses = Set(concert.strips.compactMap(\.inputBus))
         for i in show.sends.indices {
@@ -164,5 +198,20 @@ extension ShowConfig {
             if show.currentPatch == nil { show.currentPatch = 0 }
         }
         return show
+    }
+
+    /// The strip a concert strip was before it was renamed in MainStage: the only one of the same kind, at the same
+    /// level (and patch), with the same I/O, whose MainStage strip is gone from the concert. Matching it keeps the
+    /// slot, so the MIDI assignments MainStage already has for it stay valid; a new strip would get a new slot and
+    /// leave the old one controlling the renamed strip under its old name.
+    func renamedStrip(for cs: ConcertInfo.ChannelStrip, kind: StripKind, io: String?, in concert: ConcertInfo) -> Int? {
+        let present = Set(concert.strips.filter { $0.level == cs.level && $0.patchName == cs.patchName }.map(\.name))
+        let candidates = strips.indices.filter { i in
+            let s = strips[i]
+            guard s.ref.kind == kind, let link = s.mainStage, link.level == cs.level, link.patchName == cs.patchName,
+                  !present.contains(link.stripName) else { return false }
+            return io == nil || s.hardwareIO == io
+        }
+        return candidates.count == 1 ? candidates[0] : nil
     }
 }

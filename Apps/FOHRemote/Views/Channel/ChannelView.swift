@@ -77,7 +77,7 @@ struct ChannelHeader: View {
 
     private var title: String {
         guard let s = store.selected else { return "—" }
-        let num = s.ref.kind == .input ? "\(s.ref.slot)" : s.ref.kind == .fx ? "FX \(s.ref.slot)" : s.ref.kind == .output ? "OUT \(s.ref.slot)" : ""
+        let num = StripView.number(s.ref)
         return num.isEmpty ? s.name : "\(num) · \(s.name)"
     }
 

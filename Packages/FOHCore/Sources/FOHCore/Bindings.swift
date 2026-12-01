@@ -303,6 +303,8 @@ public enum ChannelStripParameter: Sendable {
     case volume, mute, solo, pan
     /// MainStage's Record action (Master strip only).
     case record
+    /// Play / Stop of the strip's Playback plugin (its parameter number is learned; see PlaybackPlugin).
+    case playbackPlay
     case sendLevel(Int), sendMute(Int)
     case pluginBypass(Int)
 
@@ -313,6 +315,7 @@ public enum ChannelStripParameter: Sendable {
         case .solo: return "@solo"
         case .pan: return "@pan"
         case .record: return "@record"
+        case .playbackPlay: return "@playback.play"
         case .sendLevel(let n): return "@send\(n).level"
         case .sendMute(let n): return "@send\(n).mute"
         case .pluginBypass(let p): return "@plugin\(p).bypass"
@@ -326,6 +329,7 @@ public enum ChannelStripParameter: Sendable {
         case .solo: return "Solo"
         case .pan: return "Pan"
         case .record: return "Record"
+        case .playbackPlay: return "Play / Stop"
         case .sendLevel(let n): return "Send \(n) level"
         case .sendMute(let n): return "Send \(n) on"
         case .pluginBypass(let p): return "Plugin \(p) bypass"
@@ -361,7 +365,7 @@ public enum ChannelStripParameter: Sendable {
     public var kind: ParamKind {
         switch self {
         case .volume, .pan, .sendLevel: return .continuous
-        case .mute, .solo, .sendMute, .pluginBypass, .record: return .toggle
+        case .mute, .solo, .sendMute, .pluginBypass, .record, .playbackPlay: return .toggle
         }
     }
 
@@ -377,6 +381,8 @@ public enum ChannelStripParameter: Sendable {
             return (0...127).map { $0 >= 64 ? "On" : "Off" }
         case .record:
             return (0...127).map { $0 >= 64 ? "Recording" : "Stopped" }
+        case .playbackPlay:
+            return (0...127).map { $0 >= 64 ? "Playing" : "Stopped" }
         case .sendMute:
             return (0...127).map { $0 >= 64 ? "On" : "Off" }
         case .pluginBypass:
@@ -424,7 +430,10 @@ extension StripBinding {
         guard strip.ref.kind != .master else { return out + [ChannelStripParameter.record.binding(.record)] }
         out.append(ChannelStripParameter.solo.binding(.solo))
         out.append(ChannelStripParameter.pan.binding(.pan))
-        if strip.ref.kind == .input {
+        if let position = strip.playbackPosition {
+            out.append(ChannelStripParameter.playbackPlay.binding(.playbackPlay, pluginName: PlaybackPlugin.name, position: position))
+        }
+        if strip.ref.kind == .input || strip.ref.kind == .instrument {
             for bus in sends {
                 if let level = Role.send(bus.index, "level") {
                     out.append(ChannelStripParameter.sendLevel(bus.index).binding(level, calibration: calibration))

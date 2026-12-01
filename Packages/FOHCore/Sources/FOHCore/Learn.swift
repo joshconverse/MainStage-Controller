@@ -32,10 +32,12 @@ public struct LearnState: Codable, Hashable, Sendable {
 
     public func isLearned(_ item: Item) -> Bool { learned.contains(item.key) }
 
-    /// Every bound role in walk-through order: strips in show order, roles by CC.
+    /// Every bound role in walk-through order: strips in show order, roles by CC. Playback's Play isn't in it: it has
+    /// its own one-time learn (the bridge learns the parameter, then writes it everywhere).
     public static func order(in show: ShowConfig) -> [Item] {
         show.strips.sorted { $0.ref < $1.ref }.flatMap { strip in
-            show.binding(strip.ref).roles.values.map(\.role).sorted { $0.cc < $1.cc }.map { Item(strip.ref, $0) }
+            show.binding(strip.ref).roles.values.map(\.role).filter { $0 != .playbackPlay }
+                .sorted { $0.cc < $1.cc }.map { Item(strip.ref, $0) }
         }
     }
 

@@ -88,6 +88,20 @@ the copy in its place. If nothing needs changing, nothing is touched and no back
 
 Both forms load.
 
+**Inserts (FOH Meter on FX returns, 2026-11-29).** A strip's chunk ids share one layout across the concert: send
+slots, the instrument slot, the insert slots (insert n = base + n − 1; a plugin chunk's u16 at payload +6 is its 0-based
+slot), the 192-byte settings chunk, then the mapping tables. The strip header (first chunk) has a presence word per id
+(u32 at payload 0x84 + 4·id). Adding a plugin adds its chunk and sets that word, and nothing else changes. A plugin
+chunk starts with u32 0x1a8. It has the byte-reversed component code at +0x84, channels at +0x51/+0x54/+0x76/+0x77/+0x9c,
+and the AU ClassInfo as XML at +0xac. It ends with a time-based UUID and 4 zero bytes, and has run-time indexes at
++0x74/+0x92 that MainStage tolerates stale. The writer only clones a FOH Meter chunk MainStage wrote, and only into
+the slot after the last plugin.
+
+**One control in every patch** (FOH Remote's Pads controls, 2026-11-29). A hidden control lives in the layout once, and
+each patch can hold its own mapping for it, in its data.plist store and its own strip's `.cst` table. The writer maps a
+row marked `"shared"` in each patch that lists it, under the control's existing identity. MainStage uses the mapping of
+whichever patch is selected.
+
 **Concert-level strips work** (proven 2026-10-25 in Church FOH Live 2: 92 assignments, all responding). Their
 mappings go in the concert's `Concert.patch/data.plist` and the concert's table in `Master.cst`, and each control
 sits in 10 places instead of 12 (the patch and concert records coincide). When strips are copied from a patch to
@@ -205,8 +219,14 @@ MainStage then keeps the plugin's own value.
 A channel-strip file is a run of chunks. Each has a 36-byte header (`UCuA`/`OCuA` tag, a `u32` chunk id at +18,
 and a `u64` payload length at +28) followed by its payload. Other chunks hold the plugins' state.
 
-- Chunk **0x0d** holds archive `{dictionary: {n: [mapping]}}`.
-- Chunk **0x0e** holds `{dictionary: {IdentityIndexLookup: {identity: n}, ContainsBasedOnMapping, UUID, kLgControlLabelLookupKey}}`.
+- One chunk holds archive `{dictionary: {n: [mapping]}}`.
+- The chunk right after it holds `{dictionary: {IdentityIndexLookup: {identity: n}, ContainsBasedOnMapping, UUID, kLgControlLabelLookupKey}}`.
+- **Find them by content, not by number.** They were chunks 0x0d and 0x0e. On 2026-11-29 a MainStage 4.3 save
+  moved them to 0x0e and 0x0f (with 0x0b → 0x0c and a header 4 bytes longer), after a strip gained a second send
+  and an aux strip was added. A writer that still looked for 0x0d found no table. It wrote the new assignments to
+  data.plist only, and MainStage loaded them without attaching them. Such a control echoes "Send Value to" but drives
+  and reports nothing, and MainStage re-saves its mapping without an `inputControlEvent`. The writer now finds the
+  lookup by its `IdentityIndexLookup` key and replaces any of its controls that are missing from the table.
 - Each payload is a 20-byte sub-header (`u32` bplist length at +16), the bplist, then a 16-byte trailer: a fresh
   time-based UUID each time MainStage writes the chunk.
 

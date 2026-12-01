@@ -17,6 +17,8 @@ public enum FOHPort: String, CaseIterable, Codable, Sendable {
 
 public enum StripKind: String, CaseIterable, Codable, Sendable {
     case input = "in"
+    /// MainStage instrument strips: a Playback pad or backing track, the metronome, a keyboard sound.
+    case instrument = "inst"
     case fx
     case output = "out"
     case master
@@ -24,6 +26,7 @@ public enum StripKind: String, CaseIterable, Codable, Sendable {
     public var slotRange: ClosedRange<Int> {
         switch self {
         case .input: return 1...32
+        case .instrument: return 1...15
         case .fx: return 1...8
         case .output: return 1...8
         case .master: return 1...1
@@ -57,6 +60,7 @@ public struct StripRef: Hashable, Codable, Sendable, Comparable, CustomStringCon
     }
 
     public static func input(_ slot: Int) -> StripRef { StripRef(kind: .input, slot: slot)! }
+    public static func instrument(_ slot: Int) -> StripRef { StripRef(kind: .instrument, slot: slot)! }
     public static func fx(_ slot: Int) -> StripRef { StripRef(kind: .fx, slot: slot)! }
     public static func output(_ slot: Int) -> StripRef { StripRef(kind: .output, slot: slot)! }
     public static let master = StripRef(kind: .master, slot: 1)!
@@ -75,7 +79,7 @@ public struct StripRef: Hashable, Codable, Sendable, Comparable, CustomStringCon
         switch kind {
         case .input: return slot <= 16 ? .inputs1 : .inputs2
         case .fx, .output: return .auxBus
-        case .master: return .global
+        case .master, .instrument: return .global
         }
     }
 
@@ -86,6 +90,7 @@ public struct StripRef: Hashable, Codable, Sendable, Comparable, CustomStringCon
         case .fx: return UInt8(slot)
         case .output: return UInt8(8 + slot)
         case .master: return 1
+        case .instrument: return UInt8(1 + slot)   // FOH Global ch 2–16 (ch 1 is the Master strip)
         }
     }
 
@@ -96,13 +101,13 @@ public struct StripRef: Hashable, Codable, Sendable, Comparable, CustomStringCon
         case .inputs1: return .input(ch)
         case .inputs2: return .input(ch + 16)
         case .auxBus: return ch <= 8 ? .fx(ch) : .output(ch - 8)
-        case .global: return ch == 1 ? .master : nil
+        case .global: return ch == 1 ? .master : .instrument(ch - 1)
         case .plugins1, .plugins2: return nil
         }
     }
 
     public static func < (a: StripRef, b: StripRef) -> Bool {
-        let order: [StripKind] = [.input, .fx, .output, .master]
+        let order: [StripKind] = [.input, .instrument, .fx, .output, .master]
         let ia = order.firstIndex(of: a.kind)!, ib = order.firstIndex(of: b.kind)!
         return ia != ib ? ia < ib : a.slot < b.slot
     }

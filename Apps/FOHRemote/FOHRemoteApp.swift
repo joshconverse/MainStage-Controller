@@ -51,6 +51,7 @@ struct FOHRemoteApp: App {
 /// `-locked` start locked · `-offline` show the reconnecting state (with `-demo`) · `-armed` arm the master.
 /// `-screen templates|backup|verify` · `-reorder` Channels & I/O in reorder mode · `-toast` show a sample toast.
 /// `-badconfig` feed an unreadable `/foh/config` (with `-demo`), as from a bridge on another version.
+/// `-pending inst/1,fx/2` mark strips as waiting for a MainStage restart (with `-demo`).
 enum LaunchOptions {
     @MainActor
     static func apply(to store: MixerStore, client: BridgeClient) {
@@ -90,6 +91,11 @@ enum LaunchOptions {
                 store.meters?.stopDemo()
                 store.isDemo = false
                 store.connection = .failed("no route to host")
+            }
+            if let keys = value("-pending") {
+                var status = BridgeStatus(bridgeName: "Demo", ports: [], clients: [], discoveredPlugins: [])
+                status.pendingStrips = keys.split(separator: ",").map(String.init)
+                store.status = status
             }
             if args.contains("-badconfig") {
                 store.connection = .connected("test")   // as if a bridge answered (nothing is sent: no socket)

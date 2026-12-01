@@ -87,7 +87,7 @@ def registrations(bundle, name):
                 walk_plain(cw.load_plist(path), "plist:" + level, name, out)
             elif f.endswith(".cst"):
                 cst = cw.ChannelStripFile(path)
-                for chunk in (cst.MAPPINGS, cst.LOOKUP):
+                for chunk in (cst.mappings_id, cst.lookup_id):
                     archive = cst.archive(chunk)
                     if archive:
                         walk_node(decode(archive), "cst%x" % chunk, name, out)

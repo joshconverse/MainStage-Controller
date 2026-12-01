@@ -82,6 +82,11 @@ struct BridgeMenuView: View {
                     }
                 }
             }
+            // Free-team signing lasts 7 days; Tools/refresh-ipad.sh --enable lets the bridge renew it.
+            if let refresh = { _ = server.iPadRefreshSummaryVersion; return server.iPadRefreshSummary }() {
+                Text("FOH Remote on iPad: \(refresh)")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -173,6 +178,8 @@ struct BridgeMenuView: View {
                 .font(.caption).foregroundStyle(server.status.inputWaitingFor == nil ? Color.secondary : Color.orange)
             Text("Output tap: \(server.status.outputTap ?? "off — MainStage not running, or System Audio Recording not allowed")")
                 .font(.caption).foregroundStyle(.secondary)
+            Text("FOH Meter plugin: \(server.status.pluginMeters?.joined(separator: ", ") ?? "none sending — insert FOH Meter on a strip (e.g. an FX return)")")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -207,13 +214,14 @@ struct BridgeMenuView: View {
         section("Concert") {
             let strips = server.show.strips
             let inputs = strips.filter { $0.ref.kind == .input }.count
+            let instruments = strips.filter { $0.ref.kind == .instrument }.count
             let fx = strips.filter { $0.ref.kind == .fx }.count
             let outputs = strips.filter { $0.ref.kind == .output }.count
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(server.show.concertPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "\(server.show.name).concert")
                         .font(.callout)
-                    Text("\(inputs) input\(inputs == 1 ? "" : "s") · \(fx) FX return\(fx == 1 ? "" : "s") · \(outputs) output\(outputs == 1 ? "" : "s") · \(server.show.patches.count) patch\(server.show.patches.count == 1 ? "" : "es")")
+                    Text("\(inputs) input\(inputs == 1 ? "" : "s") · \(instruments) instrument\(instruments == 1 ? "" : "s") · \(fx) FX return\(fx == 1 ? "" : "s") · \(outputs) output\(outputs == 1 ? "" : "s") · \(server.show.patches.count) patch\(server.show.patches.count == 1 ? "" : "es")")
                         .font(.caption).foregroundStyle(.secondary)
                     Text("\(server.valueCount) values cached · \(server.confirmedCount) confirmed by MainStage")
                         .font(.caption).foregroundStyle(.secondary)

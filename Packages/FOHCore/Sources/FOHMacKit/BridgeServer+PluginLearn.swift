@@ -71,7 +71,7 @@ extension BridgeServer {
     /// Read the saved concert for pending learns MainStage now maps. Runs the writer's `--list-mappings` off the main
     /// thread; finished learns become controls on every instance of their plugin.
     public func checkPluginLearns(completion: ((BridgeAck) -> Void)? = nil) {
-        guard !show.pendingLearns.isEmpty else { completion?(.ok("No learns waiting")); return }
+        guard !show.pendingLearns.isEmpty || needsPlaybackLearn else { completion?(.ok("No learns waiting")); return }
         guard let path = show.concertPath, FileManager.default.fileExists(atPath: path), let writer = options.concertWriter else {
             completion?(.fail("Can't read the concert to finish learns (import it, and run the bridge app)"))
             return
@@ -85,7 +85,8 @@ extension BridgeServer {
                     self.log("⚠︎ Couldn't read the concert's mappings: \(error)")
                     completion?(.fail("Couldn't read the concert: \(error)"))
                 case .success(let mappings):
-                    completion?(self.resolveLearns(mappings))
+                    self.resolvePlaybackLearn(mappings)
+                    completion?(self.show.pendingLearns.isEmpty ? .ok("No learns waiting") : self.resolveLearns(mappings))
                 }
             }
         }
@@ -119,6 +120,61 @@ extension BridgeServer {
         commitBindingChange()
         log("Learned \(learned.joined(separator: ", ")); every instance of the plugin gets it at the next MainStage update")
         return .ok("Learned " + learned.joined(separator: ", "))
+    }
+
+    // MARK: Playback's Play (MainStage's Playback plugin on a strip)
+
+    /// Strips with MainStage's Playback on them, while its Play / Stop parameter number isn't known yet.
+    var needsPlaybackLearn: Bool { show.playbackPlayParameter == nil && show.strips.contains { $0.playbackPosition != nil } }
+
+    /// A strip's Play learn signal: two button presses, for MainStage's Assign & Map. The user maps it to Playback's
+    /// Play button on that strip and saves; `resolvePlaybackLearn` reads the parameter, and every Playback gets it.
+    @discardableResult
+    public func sendPlaybackLearn(strip key: String) -> BridgeAck {
+        guard let ref = StripRef(key: key), let strip = show.strip(ref), strip.playbackPosition != nil else {
+            return .fail("\(key) has no Playback plugin")
+        }
+        let address = AddressMap.address(ref, .playbackPlay)
+        let steps = [127, 0, 127, 0]
+        let interval = 0.2
+        sweepingUntil[address] = ProcessInfo.processInfo.systemUptime + Double(steps.count) * interval + Self.echoWindow
+        log("Play learn signal for \(strip.name) → \(portName(address.port)) · ch \(address.channel) · CC \(address.cc)")
+        for (i, v) in steps.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * interval) { [weak self] in self?.sendWire(address, v) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Double(steps.count) * interval) { [weak self] in self?.sweepingUntil[address] = nil }
+        return .ok("Sent \(strip.name)'s Play signal: in MainStage, Assign & Map Playback's Play button, then save the concert")
+    }
+
+    /// Learn Playback's Play / Stop from a hand-made Assign & Map on a strip's Play address, if the concert has one on
+    /// that strip's Playback. Every strip with Playback gets it at the next MainStage update.
+    func resolvePlaybackLearn(_ mappings: [ConcertSync.Mapping]) {
+        guard needsPlaybackLearn else { return }
+        for strip in show.strips {
+            guard let position = strip.playbackPosition, let link = strip.mainStage else { continue }
+            let address = AddressMap.address(strip.ref, .playbackPlay)
+            let uid = Int(engine.uniqueID(of: address.port))
+            guard let m = mappings.first(where: { $0.source == uid && $0.channel == Int(address.channel) && $0.cc == Int(address.cc) })
+            else { continue }
+            guard m.kind != nil else {
+                // MainStage made the control but stored no mapping: Playback's window didn't take the click.
+                log("⚠︎ \(strip.name) Play is assigned in MainStage (FOH Global ch \(address.channel) CC \(address.cc)) but not mapped yet: "
+                    + "in Edit mode › Assignments & Mappings, set that row's mapping to \(strip.name) › Playback › Play/Stop, then save")
+                continue
+            }
+            guard m.kind == "MAPlugInParameterMapping", let index = m.parameter, m.strip == link.stripName, m.position == position else {
+                log("⚠︎ \(strip.name) Play is mapped to something other than its Playback (\(m.kind ?? "?") on \(m.strip ?? "?")); "
+                    + "map it to Playback's Play/Stop")
+                continue
+            }
+            show.learnedParameters[PlaybackPlugin.name, default: []]
+                .append(LearnedParameter(index: index, name: PlaybackPlugin.playParameterName))
+            for s in show.strips where s.playbackPosition != nil { rebuildBinding(s) }
+            commitBindingChange()
+            log("Learned Playback › Play / Stop (#\(index)) on \(strip.name)\(m.patch.map { " in \($0)" } ?? ""); "
+                + "every Playback gets it at the next MainStage update")
+            return
+        }
     }
 
     /// A full 0→127→0 sweep on one address (so MainStage's Assign & Map sees the whole range), then `restore`.

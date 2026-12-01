@@ -14,6 +14,7 @@ import json
 import os
 import plistlib
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -75,6 +76,38 @@ def plugin_assignments(bundle, positions, strip_name="Lead vox", cc_start=1):
             cc += 1
     return {"show": "test", "ports": {"FOH Plugins 1": PLUGIN_PORT_UIDS},
             "strips": [{"key": "in/1", "name": strip_name, "mainStage": {"level": "concert", "stripName": strip_name}, "roles": rows}]}
+
+
+def renumber_table_chunks(cst_path, by=1):
+    """Move a .cst's trailing chunks up, as MainStage did to a concert's Master.cst (0x0b/0x0d/0x0e → 0x0c/0x0e/0x0f)."""
+    cst = cw.ChannelStripFile(cst_path)
+    for c in cst.chunks:
+        cid = int.from_bytes(c[0][18:22], "little")
+        if cid != 0xFFFFFFFF and cid >= 0x0B:
+            header = bytearray(c[0])
+            header[18:22] = (cid + by).to_bytes(4, "little")
+            c[0] = bytes(header)
+    cst.save()
+
+
+def drop_from_table(bundle, identity_name):
+    """Leave a control in data.plist and the layout but not in the concert's .cst table, as a writer that couldn't
+    find the table did: MainStage loads it without attaching it."""
+    concert = cw.Patch(os.path.join(bundle, "Concert.patch", "data.plist"))
+    table = concert.table()
+    table.remove(identity_name)
+    table.save()
+
+
+def role_port_assignments(cc_ids, strip_name="Lead vox"):
+    """Plugin-parameter rows on a role port (FOH In 1-16), where controls aren't assumed to be ours."""
+    a = plugin_assignments(MS_SAVED, {2: cc_ids}, strip_name)
+    for r in a["strips"][0]["roles"]:
+        r["port"] = "FOH In 1-16"
+        r["channel"] = 16     # a channel the fixture doesn't use
+        r["cc"] += 100
+    a["ports"] = {"FOH In 1-16": {"source": 1695955555, "destination": -1912009418}}
+    return a
 
 
 class RoundTrip(unittest.TestCase):
@@ -277,6 +310,59 @@ class Sync(unittest.TestCase):
         _c, _w, _s, third = self.write(moved, b, "C")
         self.assertEqual((len(third["kept"]), third["repointed"], third["removed"]), (1, [], []))
 
+    def test_finds_the_table_when_mainstage_renumbers_its_chunks(self):
+        shifted = os.path.join(self.tmp, "Shifted.concert")
+        subprocess.run(["/usr/bin/ditto", MS_SAVED, shifted], check=True)
+        renumber_table_chunks(os.path.join(shifted, "Concert.patch/Master.cst"))
+        cst = cw.ChannelStripFile(os.path.join(shifted, "Concert.patch/Master.cst"))
+        self.assertEqual((cst.mappings_id, cst.lookup_id), (0x0E, 0x0F))
+        b, written, _, _ = self.write(plugin_assignments(shifted, {2: ["315"]}), shifted, "B")
+        self.assertEqual(len(registrations.registrations(b, written[0][5])), 10, "in the .cst table as well")
+        after = cw.ChannelStripFile(os.path.join(b, "Concert.patch/Master.cst"))
+        self.assertEqual((after.mappings_id, after.lookup_id), (0x0E, 0x0F), "written back under the same ids")
+
+    def test_controls_mainstage_never_attached_are_replaced(self):
+        a, written, _, _ = self.write(plugin_assignments(MS_SAVED, {2: ["315"]}), MS_SAVED, "A")
+        dead = written[0][5]
+        drop_from_table(a, dead)
+        b, again, _, report = self.write(plugin_assignments(MS_SAVED, {2: ["315"]}), a, "B")
+        self.assertEqual([r[2] for r in report["replaced"]], [dead])
+        self.assertEqual(len(again), 1)
+        fresh = again[0][5]
+        self.assertNotEqual(fresh, dead)
+        self.assertEqual(registrations.registrations(b, dead), set(), "the dead one is gone everywhere")
+        self.assertEqual(len(registrations.registrations(b, fresh)), 10)
+        _c, third, _s, settled = self.write(plugin_assignments(MS_SAVED, {2: ["315"]}), b, "C")
+        self.assertEqual((third, settled["replaced"], settled["removed"]), ([], [], []))
+
+    def test_a_new_send_control_starts_at_the_sends_level(self):
+        concert = cw.Patch(os.path.join(MS_SAVED, "Concert.patch/data.plist"))
+        _pos, lead = concert.channel("Lead vox")
+        sends = [s for s in lead.get("Channel_sends") or [] if isinstance(s, dict) and "sendOutputIndex" in s]
+        self.assertTrue(sends, "the fixture's Lead vox has a send")
+        level, bus = sends[0]["sendVolume"], sends[0]["sendOutputIndex"] + 1
+        row = {"role": "send.3.level", "label": "Send 3 level", "port": "FOH In 1-16", "channel": 16, "cc": 120, "target": "sendLevel",
+               "pluginPosition": 0, "pluginName": "Channel strip", "parameterID": "@send3.level", "parameterName": "Send 3 level",
+               "kind": "continuous", "invert": False, "bus": bus, "value": 0}   # the bridge's cache says 0: it mustn't win
+        a = {"show": "test", "ports": {"FOH In 1-16": {"source": 1695955555, "destination": -1912009418}},
+             "strips": [{"key": "in/1", "name": "Lead vox", "mainStage": {"level": "concert", "stripName": "Lead vox"}, "roles": [row]}]}
+        b, written, _, _ = self.write(a, MS_SAVED, "B")
+        m = cw.Patch(os.path.join(b, "Concert.patch/data.plist")).mapping_of(written[0][5])
+        self.assertTrue(m.fields["kHasSavedValueKey"])
+        self.assertAlmostEqual(m.fields["kSavedValueFloatKey"], level, places=5)
+
+    def test_dead_controls_nothing_wants_are_removed_live_ones_kept(self):
+        a, written, _, _ = self.write(role_port_assignments(["315", "316"]), MS_SAVED, "A")
+        live, dead = written[0][5], written[1][5]
+        drop_from_table(a, dead)
+        unlinked = role_port_assignments([])
+        b, _again, _, report = self.write(unlinked, a, "B")
+        self.assertEqual([n for _k, n in report["removed"]], [dead])
+        self.assertEqual(registrations.registrations(b, dead), set())
+        self.assertEqual(len(registrations.registrations(b, live)), 10, "a role-port control may be the user's: kept")
+        for other in (MS_LMF, MS_MUTE):
+            self.assertEqual(registrations.registrations(b, other), registrations.registrations(MS_SAVED, other))
+
     def test_master_mute_is_kept_when_hand_made(self):
         """Church FOH Live 2's own Master Mute (FOH Global ch 1 CC 1) is the one the assignments want."""
         rows = [{"role": "mix.mute", "label": "Mute", "port": "FOH Global", "channel": 1, "cc": 1, "target": "mute",
@@ -326,6 +412,139 @@ class Sync(unittest.TestCase):
         self.assertEqual(filecmp.dircmp(concert, MS_SAVED).diff_files, [])
         self.assertEqual([f for f in os.listdir(self.tmp) if f.startswith(".")], [])
         self.assertFalse(os.path.exists(backups))
+
+
+class SceneControls(unittest.TestCase):
+    """One hidden control mapped in every patch (FOH Remote's Pads controls follow the selected scene)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="concert-scenes-")
+        self.src = os.path.join(self.tmp, "Two songs.concert")
+        subprocess.run(["/usr/bin/ditto", FIXTURE, self.src], check=True)
+        one = os.path.join(self.src, "Concert.patch", "Song One.patch")
+        two = os.path.join(self.src, "Concert.patch", "Song Two.patch")
+        shutil.copytree(one, two)
+        plist = cw.load_plist(os.path.join(two, "data.plist"))
+        plist["patch"]["engineNode"]["name"] = "Song Two"
+        cw.dump_plist(os.path.join(two, "data.plist"), plist)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def assignments(self, patches=("Song One", "Song Two")):
+        row = {"role": "playback.level", "label": "Pads level", "port": "FOH Global", "channel": 1, "cc": 49, "target": "volume",
+               "pluginPosition": 0, "pluginName": "Channel strip", "parameterID": "@volume", "parameterName": "Volume",
+               "kind": "continuous", "invert": False, "bus": None, "value": None, "shared": True}
+        return {"show": "test", "ports": {"FOH Global": {"source": 1695955558, "destination": -1912009415}},
+                "strips": [{"key": "scene/%d" % i, "name": name, "mainStage": {"level": "patch", "patchName": name, "stripName": "Lead vox"},
+                            "roles": [dict(row)]} for i, name in enumerate(patches)]}
+
+    def write(self, assignments, src, name):
+        dst, report = os.path.join(self.tmp, name + ".concert"), {}
+        written, skipped = cw.write(assignments, src, dst, log=quiet, report=report)
+        return dst, written, skipped, report
+
+    def test_one_control_is_mapped_in_every_scene(self):
+        b, written, skipped, _ = self.write(self.assignments(), self.src, "B")
+        self.assertEqual(skipped, [])
+        self.assertEqual(len(written), 2)
+        self.assertEqual(written[0][5], written[1][5], "the same hidden control in both patches")
+        ident = written[0][5]
+        owners = [name for (uid, ch, cc), (name, _auto) in cw.Layout(b).owners().items() if (uid, ch, cc) == (1695955558, 1, 49)]
+        self.assertEqual(owners, [ident], "one control in the layout")
+        patches = cw.find_patches(b)
+        for name in ("Song One", "Song Two"):
+            patch = patches[name]
+            m = patch.mapping_of(ident)
+            self.assertIsNotNone(m, name)
+            _pos, lead = patch.channel("Lead vox")
+            self.assertEqual(cw.spec_of(m), ("MABaseplateParameterMapping", 7, None, lead["Channel_instID"], False))
+            self.assertIsNotNone(patch.table().index_of(ident), "%s's .cst table has it" % name)
+
+    def test_retired_pads_controls_are_removed(self):
+        b, written, _, _ = self.write(self.assignments(), self.src, "B")   # CC 49 on FOH Global ch 1, as the old Pads level
+        ident = written[0][5]
+        c, again, _, report = self.write({**self.assignments(), "strips": []}, b, "C")
+        self.assertEqual([n for _k, n in report["removed"]], [ident])
+        self.assertEqual(registrations.registrations(c, ident), set(), "gone from every patch and the layout")
+
+    def test_second_run_keeps_both_and_a_new_scene_joins(self):
+        b, written, _, _ = self.write(self.assignments(("Song One",)), self.src, "B")
+        ident = written[0][5]
+        c, again, _, report = self.write(self.assignments(), b, "C")
+        self.assertEqual([(w[0]["key"], w[5]) for w in again], [("scene/1", ident)], "Song Two joins the existing control")
+        self.assertEqual(len(report["kept"]), 1)
+        _d, third, _s, settled = self.write(self.assignments(), c, "D")
+        self.assertEqual((third, len(settled["kept"])), ([], 2))
+
+
+class FOHMeterInserts(unittest.TestCase):
+    """FOH Meter added as the last insert on FX returns, cloned from one MainStage wrote."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="concert-meter-")
+        self.src = os.path.join(self.tmp, "Live.concert")
+        subprocess.run(["/usr/bin/ditto", MS_SAVED, self.src], check=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def cst(self, bundle, strip):
+        return cw.ChannelStripFile(os.path.join(bundle, "Concert.patch", strip + ".cst"))
+
+    def plant_template(self):
+        """Stand in for a hand insert: a FOH Meter chunk on Lead vox, made from its last plugin's chunk."""
+        lead = self.cst(self.src, "Lead vox")
+        donor = max(cw.plugin_chunks(lead), key=cw.plugin_slot)
+        h, p = donor[0], bytearray(donor[1])
+        p[0x84:0x90] = cw.FOH_METER_CODE
+        base = cw.insert_base(cw.csts_in(os.path.dirname(lead.path)))
+        cw.add_meter(lead, base, [h, bytes(p)])
+        lead.save()
+
+    def assignments(self):
+        return {"show": "test", "ports": {}, "strips": [],
+                "meters": [{"key": "fx/1", "name": "VRB Return", "mainStage": {"level": "concert", "stripName": "VRB Return"}}]}
+
+    def write(self, src, name):
+        dst, report = os.path.join(self.tmp, name + ".concert"), {}
+        _w, skipped = cw.write(self.assignments(), src, dst, log=quiet, report=report)
+        return dst, skipped, report
+
+    def test_a_fx_return_gets_a_clone_as_its_last_insert(self):
+        self.plant_template()
+        before = self.cst(self.src, "VRB Return")
+        old_ids = {cw.chunk_id(c) for c in before.chunks[1:]}
+        b, skipped, report = self.write(self.src, "B")
+        self.assertEqual(skipped, [])
+        self.assertEqual([m[:2] for m in report["metered"]], [("fx/1", "added")])
+        after = self.cst(b, "VRB Return")
+        meter = [c for c in cw.plugin_chunks(after) if cw.is_foh_meter(c)]
+        self.assertEqual(len(meter), 1)
+        slots = sorted(cw.plugin_slot(c) for c in cw.plugin_chunks(before))
+        self.assertEqual(cw.plugin_slot(meter[0]), slots[-1] + 1, "the next insert after the last plugin")
+        cid = cw.chunk_id(meter[0])
+        self.assertNotIn(cid, old_ids)
+        self.assertEqual(struct.unpack_from("<I", after.chunks[0][1], 0x84 + 4 * cid)[0], 1, "marked present")
+        self.assertEqual(meter[0][1][0x77], report["metered"][0][2])
+        # Every other chunk is untouched; the header differs only in that one presence word.
+        olds = {cw.chunk_id(c): c for c in before.chunks[1:]}
+        for c in after.chunks[1:]:
+            if cw.chunk_id(c) != cid:
+                self.assertEqual(c[1], olds[cw.chunk_id(c)][1])
+        diff = [i for i, (x, y) in enumerate(zip(before.chunks[0][1], after.chunks[0][1])) if x != y]
+        self.assertTrue(all(0x84 + 4 * cid <= i < 0x88 + 4 * cid for i in diff), diff)
+        self.assertEqual(registrations.registrations(b, MS_LMF), registrations.registrations(self.src, MS_LMF), "mappings untouched")
+
+        _c, _s, again = self.write(b, "C")
+        self.assertEqual([m[:2] for m in again["metered"]], [("fx/1", "present")])
+
+    def test_no_meter_to_copy_yet_is_explained(self):
+        b, skipped, report = self.write(self.src, "B")
+        self.assertEqual(report["metered"], [])
+        self.assertEqual([(t["key"], row["role"]) for t, row, _ in skipped], [("fx/1", "fohMeter")])
+        self.assertIn("insert it on one strip in MainStage", skipped[0][2])
+        self.assertFalse(any(cw.is_foh_meter(c) for c in cw.plugin_chunks(self.cst(b, "VRB Return"))))
 
 
 class RecordAction(unittest.TestCase):
@@ -438,10 +657,10 @@ class EndToEnd(unittest.TestCase):
         concert = cw.Patch(os.path.join(self.dst, "Concert.patch/data.plist"))
         ports = self.assignments["ports"]
         cst = cw.ChannelStripFile(os.path.join(self.dst, "Concert.patch/Song One.patch/Lead vox.cst"))
-        lookup = decode(cst.archive(cw.ChannelStripFile.LOOKUP))["dictionary"]
+        lookup = decode(cst.archive(cst.lookup_id))["dictionary"]
         lookup = dict(zip([plain(k) for k in lookup["NS.keys"]], lookup["NS.objects"]))["IdentityIndexLookup"]
         cst_index = {plain(k)["uuidString"]: plain(v) for k, v in zip(lookup["NS.keys"], lookup["NS.objects"])}
-        table = decode(cst.archive(cw.ChannelStripFile.MAPPINGS))["dictionary"]
+        table = decode(cst.archive(cst.mappings_id))["dictionary"]
         cst_mappings = dict(zip([plain(k) for k in table["NS.keys"]], table["NS.objects"]))
         self.assertEqual(len(cst_index), len(patch.store))
         self.assertEqual(sorted(cst_index.values()), sorted(cst_mappings))
@@ -502,11 +721,12 @@ class EndToEnd(unittest.TestCase):
                 if f in ("data.plist", "setupZ.layout"):
                     continue
                 if f in ("Lead vox.cst", "Master.cst"):   # the patch's and the concert's mapping tables; every other chunk untouched
-                    old_c, new_c = cw.ChannelStripFile(a).chunks, cw.ChannelStripFile(b).chunks
+                    old_f = cw.ChannelStripFile(a)
+                    old_c, new_c = old_f.chunks, cw.ChannelStripFile(b).chunks
                     self.assertEqual(len(old_c), len(new_c))
                     for (oh, op), (nh, np_) in zip(old_c, new_c):
                         cid = int.from_bytes(oh[18:22], "little")
-                        if cid in (cw.ChannelStripFile.MAPPINGS, cw.ChannelStripFile.LOOKUP):
+                        if cid in (old_f.mappings_id, old_f.lookup_id):
                             self.assertEqual(oh[:28], nh[:28])
                             self.assertEqual(op[:16], np_[:16])
                         else:

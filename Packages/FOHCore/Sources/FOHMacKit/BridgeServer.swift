@@ -33,6 +33,12 @@ public final class BridgeServer {
         public var portNameSuffix = ""
         public var enableMeters = true
         public var meterSourceFactory: () -> MeterSource = { AudioMetering.makeDefault() }
+        /// UDP port (127.0.0.1) for the FOH Meter plugin's readings. The app sets `FOHProtocol.pluginMeterPort`, the
+        /// one the plugin sends to; tests and test bridges leave it off or pick their own so they never take it.
+        public var pluginMeterPort: UInt16?
+        /// Run Tools/refresh-ipad.sh --if-due every 2 hours, once it's been enabled (`BridgeServer+IPadRefresh`). The app
+        /// turns it on; tests and fohctl leave it off.
+        public var renewsIPadApp = false
         /// Clients that send nothing (not even a ping) for this long are dropped.
         public var clientTimeout: TimeInterval = 10
         /// Called for every log line (fohctl prints them).
@@ -141,6 +147,12 @@ public final class BridgeServer {
     @ObservationIgnored var meterTimer: Timer?
     @ObservationIgnored var latestFrame: MeterFrame?
     @ObservationIgnored var frameDirty = false
+    @ObservationIgnored var pluginMeterReceiver: PluginMeterReceiver?
+    @ObservationIgnored var pluginMeterBank = PluginMeterBank()
+    /// Context name → what it resolved to when last logged, so each change is logged once.
+    @ObservationIgnored var pluginMeterLogged: [String: String] = [:]
+    /// FOH Meter instance → the strip its name last matched, for packets that arrive without a name.
+    @ObservationIgnored var pluginMeterInstanceStrips: [UInt32: String] = [:]
     @ObservationIgnored var rtaOrder: [UUID] = []
     @ObservationIgnored var rtaActiveStrip: String?
     // Backups
@@ -164,6 +176,9 @@ public final class BridgeServer {
     @ObservationIgnored var concertChangeSeenAt: Date?
     @ObservationIgnored var concertRereading = false
     @ObservationIgnored var tickCount = 0
+    @ObservationIgnored var iPadRefreshRunning = false
+    /// Bumped after each refresh so the menu re-reads `iPadRefreshSummary`.
+    public internal(set) var iPadRefreshSummaryVersion = 0
 
     static let echoWindow: TimeInterval = 0.3
     /// A client-set value with no MainStage echo after this long is no longer "confirmed".
@@ -496,6 +511,8 @@ public final class BridgeServer {
         case FOHProtocol.Path.pluginLearnForget:
             guard let plugin = string(0), let index = int(1) else { return reply(conn, m.address, .fail("learn/forget needs ,s plugin ,i index")) }
             reply(conn, m.address, forgetLearnedParameter(plugin, index: index))
+        case FOHProtocol.Path.playbackLearn:
+            reply(conn, m.address, sendPlaybackLearn(strip: string(0) ?? ""))
         case FOHProtocol.Path.pluginLearnCheck:
             let address = m.address
             checkPluginLearns { [weak self, weak conn] ack in
@@ -787,7 +804,8 @@ public final class BridgeServer {
             for strip in show.strips where wanted.contains(strip.ref.key) {
                 results[strip.ref.key] = [:]
                 for plugin in strip.plugins {
-                    guard let component = plugin.component else { continue }
+                    // FOH Meter has no parameters: nothing to discover.
+                    guard let component = plugin.component, !PluginMeterPacket.isFOHMeter(component) else { continue }
                     if let known = byComponent[component] {
                         results[strip.ref.key]![plugin.position] = known
                         continue
@@ -885,6 +903,7 @@ public final class BridgeServer {
         }
         expirePendingConfirmations()
         refreshMeterStatus()
+        iPadRefreshTick()
     }
 
     /// Client-set values MainStage never echoed are assumptions again; log the confirmed count when it changes.

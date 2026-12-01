@@ -147,6 +147,12 @@ extension MixerStore {
     }
 
     /// The learn signal: a sweep on the learn's address, while Assign & Map is on in MainStage.
+    /// A strip's Play learn signal, for the hand-made Assign & Map of its Playback's Play (PlaybackSetupSheet).
+    func sendPlaybackLearn(_ strip: StripRef) {
+        guard isDemo else { return client?.send(OSCMessage(FOHProtocol.Path.playbackLearn, [.string(strip.key)])) ?? () }
+        showToast("Sent the Play learn signal (demo)")
+    }
+
     func sendPluginLearn(_ learn: PendingLearn) {
         guard isDemo else { return client?.send(OSCMessage(FOHProtocol.Path.pluginLearnSend, [.string(learn.id)])) ?? () }
         showToast("Sent \(learn.name)'s learn signal (demo)")
