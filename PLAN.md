@@ -259,6 +259,23 @@ Built since Phase 3: backups, custom templates, display order, acknowledgements,
 7. **Free-team signing (2026-11-14):** `Tools/refresh-ipad.sh` renews the 7-day profile (deleting the cached profile
    makes Xcode issue a fresh one) and reinstalls over Wi-Fi. FOH Bridge runs it, because a LaunchAgent can't read
    ~/Documents.
+8. **Dropped assignments (2026-11-29).** A MainStage save moved Master.cst's mapping table from chunks 0x0d/0x0e to
+   0x0e/0x0f. The writer, still looking for 0x0d, wrote new controls to data.plist only, and MainStage dropped them:
+   they echo, but drive nothing. The writer now finds the table by content, and replaces any of its controls missing
+   from it. A strip renamed in MainStage keeps its slot (it's treated as a rename, not a new strip). New send controls
+   start at the concert's real send level.
+9. **Every MainStage strip on the iPad (2026-11-29).**
+   - **Import:** concert reads import instruments too (`StripKind.instrument`, FOH Global ch 2–16). Same-named
+     patch-level strips become one strip that knows its patches. The iPad shows it while one of them is selected, and
+     the writer maps its controls in each (`shared` rows: one hidden control, a mapping per patch).
+   - **Playback:** a strip with MainStage's Playback gets a Play button. Its parameter number is learned from one
+     hand-made Assign & Map (`/foh/playback/learn`).
+   - **Restart marker:** strips added since the last MainStage update show "RESTART MAINSTAGE" until their controls
+     are in the concert (`BridgeStatus.pendingStrips`).
+10. **FOH Meter on FX returns automatically (2026-11-29).** The writer adds FOH Meter as the last insert on queued FX
+    returns (`ShowConfig.meterQueue`: all of them the first time, then new ones). It clones a FOH Meter chunk MainStage
+    wrote after one hand insert, and never builds one from scratch. See CONCERT_FORMAT.md, "Inserts". Live on VRB Return
+    2026-11-29. Monitor's copy is written, but not yet seen sending (the Scarlett was unplugged).
 
 ## 9c. Plugin controls (plan, 2026-10-25)
 

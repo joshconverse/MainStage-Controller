@@ -177,13 +177,18 @@ final class MixerStore {
 
     /// Strips in the user's display order (`ShowConfig.stripOrder`); slots — and MIDI addresses — never move.
     var inputs: [Strip] { config.ordered(.input) }
+    var instruments: [Strip] { config.ordered(.instrument) }
     var fxReturns: [Strip] { config.ordered(.fx) }
     var outputs: [Strip] { config.ordered(.output) }
     var master: Strip? { config.strip(.master) }
     var selected: Strip? { config.strip(selectedStrip) }
 
+    /// What the mixer shows now: a strip that lives in some MainStage patches only (a song's Pads) appears while one
+    /// of them is selected.
+    func onStage(_ strips: [Strip]) -> [Strip] { strips.filter(config.isInCurrentScene) }
+
     /// Strips you can step through on the Channel screen.
-    var channelOrder: [Strip] { inputs + fxReturns + outputs + (master.map { [$0] } ?? []) }
+    var channelOrder: [Strip] { onStage(inputs + instruments + fxReturns + outputs) + (master.map { [$0] } ?? []) }
 
     func stepChannel(_ delta: Int) {
         let order = channelOrder
@@ -491,6 +496,7 @@ final class MixerStore {
         let name: String, color: ChannelColor, io: String?
         switch kind {
         case .input: name = "Input \(slot)"; color = palette[(slot - 1) % palette.count]; io = "In \(slot)"
+        case .instrument: name = "Instrument \(slot)"; color = .green; io = nil
         case .fx: name = "FX \(slot)"; color = .blue; io = nil
         case .output: name = "Output \(slot)"; color = .white; io = nil
         case .master: name = "Master"; color = .white; io = nil
@@ -652,7 +658,7 @@ final class MixerStore {
     func selectPatch(_ index: Int) {
         guard !locked, config.patches.indices.contains(index) else { return }
         config.currentPatch = index
-        guard !isDemo else { return showToast("Patch → \(config.patches[index].name) (demo — no Program Change sent)") }
+        guard !isDemo else { return showToast("Patch → \(config.patches[index].displayName) (demo — no Program Change sent)") }
         client?.send(OSCMessage(FOHProtocol.Path.patchSelect, [.int(Int32(index))]))
     }
 
@@ -703,6 +709,7 @@ final class MixerStore {
         case FOHProtocol.Path.pluginControlRemove: return "Remove control"
         case FOHProtocol.Path.pluginLearnStart: return "Learn"
         case FOHProtocol.Path.pluginLearnSend: return "Learn signal"
+        case FOHProtocol.Path.playbackLearn: return "Play learn signal"
         case FOHProtocol.Path.pluginLearnCancel: return "Cancel learn"
         case FOHProtocol.Path.pluginLearnCheck: return "Check concert"
         case FOHProtocol.Path.pluginLearnForget: return "Forget"
@@ -740,7 +747,7 @@ final class MixerStore {
 
     private func setOrder(_ kind: StripKind, _ keys: [String]) {
         var order: [String] = []
-        for k in [StripKind.input, .fx, .output, .master] {
+        for k in [StripKind.input, .instrument, .fx, .output, .master] {
             order += k == kind ? keys : config.ordered(k).map(\.ref.key)
         }
         updateConfig { $0.stripOrder = order }

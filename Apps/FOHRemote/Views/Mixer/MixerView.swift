@@ -35,7 +35,7 @@ struct MixerView: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             if let n = store.sendsOnFaders, let bus = store.config.sends.first(where: { $0.index == n }) {
                 Text("Sends on faders → \(bus.name)").font(.system(size: 14, weight: .bold)).foregroundStyle(Color(hex: 0x5EEAD4))
-                Text("Faders show each input’s send to \(bus.name) · tap Main to return").font(.system(size: 12)).foregroundStyle(Theme.text2)
+                Text("Faders show each channel’s send to \(bus.name) · tap Main to return").font(.system(size: 12)).foregroundStyle(Theme.text2)
             } else {
                 Text("\(layer == "All" ? "All strips" : layer) · Main mix").font(.system(size: 14, weight: .bold))
                 Text("Tap a name for channel detail · tap G / C / inserts to jump there").font(.system(size: 12)).foregroundStyle(Theme.text2)
@@ -46,12 +46,16 @@ struct MixerView: View {
     }
 
     private var groups: [(title: String, strips: [Strip])] {
-        if store.sendsOnFaders != nil { return [("Inputs", store.inputs)] }
-        let all: [(String, [Strip])] = [("Inputs", store.inputs), ("FX returns", store.fxReturns), ("Outputs", store.outputs)]
+        if store.sendsOnFaders != nil {
+            return [("Inputs", store.onStage(store.inputs)), ("Instruments", store.onStage(store.instruments))].filter { !$0.1.isEmpty }
+        }
+        let all: [(String, [Strip])] = [("Inputs", store.onStage(store.inputs)), ("Instruments", store.onStage(store.instruments)),
+                                        ("FX returns", store.onStage(store.fxReturns)), ("Outputs", store.onStage(store.outputs))]
         switch layer {
         case "Inputs": return [all[0]]
-        case "FX returns": return [all[1]]
-        case "Outputs": return [all[2]]
+        case "Instruments": return [all[1]]
+        case "FX returns": return [all[2]]
+        case "Outputs": return [all[3]]
         default: return all.filter { !$0.1.isEmpty }
         }
     }
@@ -65,7 +69,7 @@ struct MixerSidebar: View {
         @Bindable var store = store
         VStack(alignment: .leading, spacing: 6) {
             SectionLabel("Layers").padding(.horizontal, 4)
-            ForEach(["All", "Inputs", "FX returns", "Outputs"], id: \.self) { l in
+            ForEach(["All", "Inputs", "Instruments", "FX returns", "Outputs"], id: \.self) { l in
                 sidebarButton(l, active: layer == l, activeColor: Theme.text) { layer = l }
             }
             SectionLabel("Sends on faders").padding(.horizontal, 4).padding(.top, 12)

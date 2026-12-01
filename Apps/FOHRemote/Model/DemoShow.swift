@@ -41,6 +41,7 @@ enum DemoShow {
             let kind: ConcertInfo.ChannelStrip.Kind
             switch s.ref.kind {
             case .input: kind = .audioInput
+            case .instrument: kind = .instrument
             case .fx: kind = .aux
             case .output: kind = .output
             case .master: kind = .master
@@ -66,6 +67,11 @@ enum DemoShow {
         var config = ShowConfig.church
         config.patches = [PatchInfo(index: 0, name: "Song One", programChange: 0),
                           PatchInfo(index: 1, name: "Song Two", programChange: 1)]
+        // A pad in Song One only: it shows while Song One is selected.
+        config.strips.append(Strip(ref: .instrument(1), name: "Pads", color: .green, stereo: true,
+                                   mainStage: MainStageLink(stripName: "Pads", level: .patch, patchName: "Song One"),
+                                   hardwareIO: "Out 1-2", plugins: [PluginRef(position: 1, name: PlaybackPlugin.name)]))
+        config.learnedParameters[PlaybackPlugin.name] = [LearnedParameter(index: 1, name: PlaybackPlugin.playParameterName)]
         config.currentPatch = 0
         config.concertPath = "~/Desktop/Church.concert"
         // The reverb return as it is now: FabFilter Pro-R 2 on "VRB Return".
@@ -92,6 +98,8 @@ enum DemoShow {
             guard let b = binding(s, id), let c = b.stepCenters.first(where: { $0.label == label }) else { return }
             values[FOHProtocol.valuePath(s, b.role)] = c.midi
         }
+
+        setRaw(.instrument(1), "mix.fader", 84)   // Song One's Pads, a little under unity
 
         // Lead vox (input 1) — SSL Channel on insert 3, Waves Tune on page 1.
         let kv = StripRef.input(1)

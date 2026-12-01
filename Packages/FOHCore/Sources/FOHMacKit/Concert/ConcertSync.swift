@@ -12,6 +12,13 @@ public enum ConcertSync {
             public let reason: String
         }
 
+        /// A FOH Meter target: "added" (now its last insert) or "present" (already had it).
+        public struct Metered: Codable, Hashable, Sendable {
+            public let strip: String
+            public let result: String
+            public let channels: Int?
+        }
+
         /// False when the concert already matched (then nothing was touched and no backup was made).
         public let changed: Bool
         /// The previous version of the concert, when it changed.
@@ -20,11 +27,18 @@ public enum ConcertSync {
         public let repointed: Int
         public let removed: Int
         public let kept: Int
+        /// Controls MainStage never attached (missing from its table), written again; nil from older writers.
+        public let replaced: Int?
+        /// FOH Meter targets the writer settled; nil from older writers.
+        public let metered: [Metered]?
         public let skipped: [Skip]
 
         public var summary: String {
             guard changed else { return "already up to date (\(kept) assignments)" }
-            var parts = ["\(written) added"]
+            var parts = ["\(written - (replaced ?? 0)) added"]
+            if let replaced, replaced > 0 { parts.append("\(replaced) repaired (MainStage hadn't taken them)") }
+            let meters = (metered ?? []).filter { $0.result == "added" }.count
+            if meters > 0 { parts.append("FOH Meter added on \(meters) FX return\(meters == 1 ? "" : "s")") }
             if repointed > 0 { parts.append("\(repointed) re-pointed") }
             if removed > 0 { parts.append("\(removed) removed") }
             parts.append("\(kept) unchanged")

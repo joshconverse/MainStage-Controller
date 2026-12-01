@@ -106,6 +106,7 @@ extension BridgeServer {
     func checkMainStageSync() {
         guard mainStageSync.phase != .running else { return }
         let export = assignmentExport()
+        refreshPendingStrips(export)
         let record = concertSyncRecord
         let upToDate = record?.signature == export.signature && record?.concertPath == show.concertPath && !mainStageVerifyNext
         if upToDate {
@@ -121,6 +122,33 @@ extension BridgeServer {
         let work = DispatchWorkItem { [weak self] in self?.autoSyncMainStage() }
         mainStageSyncWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + options.mainStageSyncDelay, execute: work)
+    }
+
+    /// Strips with controls the last MainStage update didn't write (they're new since): the iPad marks them as
+    /// waiting for MainStage to restart. Only for a concert the bridge has updated before; nothing to compare otherwise.
+    func refreshPendingStrips(_ export: AssignmentExport) {
+        var pending: [String] = []
+        if let record = concertSyncRecord, record.concertPath == show.concertPath {
+            let synced = Set(record.keys)
+            pending = Set(export.concertKeys.filter { !synced.contains($0) }.map { String($0.prefix { $0 != " " }) }).sorted()
+        }
+        let value = pending.isEmpty ? nil : pending
+        guard status.pendingStrips != value else { return }
+        status.pendingStrips = value
+        refreshStatus(broadcast: true)
+    }
+
+    /// FX returns the writer gave FOH Meter (or found with it) leave the queue, so the plugin is added only once.
+    func settleMeterQueue(_ metered: [ConcertSync.Report.Metered]) {
+        guard !metered.isEmpty, var queue = show.meterQueue else { return }
+        for m in metered {
+            let name = StripRef(key: m.strip).flatMap { show.strip($0) }?.name ?? m.strip
+            if m.result == "added" { log("FOH Meter added to \(name) (\(m.channels == 2 ? "stereo" : "mono")): its meter starts when MainStage reopens") }
+        }
+        queue.removeAll { key in metered.contains { $0.strip == key } }
+        show.meterQueue = queue
+        saveShow()
+        broadcastConfig()
     }
 
     private func autoSyncMainStage() {
@@ -232,6 +260,7 @@ extension BridgeServer {
                                                    date: Date(), contentDate: contentDate)
                     do { try self.options.store.saveConcertSync(record) } catch { self.log("Couldn't save the sync record: \(error)") }
                     self.concertSyncRecord = record
+                    self.refreshPendingStrips(export)
                     // The bridge's own write isn't a MainStage save: the watcher shouldn't re-read it.
                     self.concertReadPath = path
                     self.concertReadDate = contentDate
@@ -241,6 +270,7 @@ extension BridgeServer {
                     self.mainStageSync.lastError = nil
                     self.mainStageSync.pendingChanges = 0
                     self.log("MainStage assignments: \(report.summary)" + (report.backup.map { " · previous version kept in \(URL(fileURLWithPath: $0).lastPathComponent)" } ?? ""))
+                    self.settleMeterQueue(report.metered ?? [])
                     let reasons = Dictionary(grouping: report.skipped, by: \.reason).sorted { $0.value.count > $1.value.count }
                     for (reason, rows) in reasons.prefix(4) { self.log("  skipped \(rows.count): \(reason)") }
                     finish(.ok("MainStage assignments: \(report.summary)"))

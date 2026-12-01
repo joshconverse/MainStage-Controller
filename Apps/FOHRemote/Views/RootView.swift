@@ -217,7 +217,7 @@ struct PatchPill: View {
             Menu {
                 ForEach(patches) { p in
                     Button { store.selectPatch(p.index) } label: {
-                        if p.index == index { Label(p.name, systemImage: "checkmark") } else { Text(p.name) }
+                        if p.index == index { Label(p.displayName, systemImage: "checkmark") } else { Text(p.displayName) }
                     }
                 }
                 if store.connection.isConnected {
@@ -229,12 +229,12 @@ struct PatchPill: View {
                     Text(patches.isEmpty ? "NO PATCHES · \(store.config.name.uppercased())" :
                             "PATCH \(index + 1) / \(patches.count) · \(store.config.name.uppercased())")
                         .font(Theme.label).tracking(0.8).foregroundStyle(Theme.text2)
-                    Text(store.currentPatch?.name ?? "—").font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.text)
+                    Text(store.currentPatch?.displayName ?? "—").font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.text)
                 }
                 .frame(minWidth: 190, minHeight: 40)
             }
             .disabled(store.locked)
-            .accessibilityLabel("Patch \(store.currentPatch?.name ?? "none")")
+            .accessibilityLabel("Patch \(store.currentPatch?.displayName ?? "none")")
             Button { store.selectPatch(index + 1) } label: {
                 Image(systemName: "chevron.right").frame(width: 44, height: 40)
                     .background(Theme.raised2, in: RoundedRectangle(cornerRadius: 9))

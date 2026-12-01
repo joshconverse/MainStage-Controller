@@ -415,6 +415,7 @@ extension ChannelStripParameter {
         case "@solo": self = .solo
         case "@pan": self = .pan
         case "@record": self = .record
+        case "@playback.play": self = .playbackPlay
         default:
             let body = id.dropFirst()
             func number(after prefix: String, before suffix: String) -> Int? {

@@ -151,6 +151,8 @@ public final class BridgeServer {
     @ObservationIgnored var pluginMeterBank = PluginMeterBank()
     /// Context name → what it resolved to when last logged, so each change is logged once.
     @ObservationIgnored var pluginMeterLogged: [String: String] = [:]
+    /// FOH Meter instance → the strip its name last matched, for packets that arrive without a name.
+    @ObservationIgnored var pluginMeterInstanceStrips: [UInt32: String] = [:]
     @ObservationIgnored var rtaOrder: [UUID] = []
     @ObservationIgnored var rtaActiveStrip: String?
     // Backups
@@ -509,6 +511,8 @@ public final class BridgeServer {
         case FOHProtocol.Path.pluginLearnForget:
             guard let plugin = string(0), let index = int(1) else { return reply(conn, m.address, .fail("learn/forget needs ,s plugin ,i index")) }
             reply(conn, m.address, forgetLearnedParameter(plugin, index: index))
+        case FOHProtocol.Path.playbackLearn:
+            reply(conn, m.address, sendPlaybackLearn(strip: string(0) ?? ""))
         case FOHProtocol.Path.pluginLearnCheck:
             let address = m.address
             checkPluginLearns { [weak self, weak conn] ack in
@@ -800,7 +804,8 @@ public final class BridgeServer {
             for strip in show.strips where wanted.contains(strip.ref.key) {
                 results[strip.ref.key] = [:]
                 for plugin in strip.plugins {
-                    guard let component = plugin.component else { continue }
+                    // FOH Meter has no parameters: nothing to discover.
+                    guard let component = plugin.component, !PluginMeterPacket.isFOHMeter(component) else { continue }
                     if let known = byComponent[component] {
                         results[strip.ref.key]![plugin.position] = known
                         continue

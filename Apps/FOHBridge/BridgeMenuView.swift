@@ -214,13 +214,14 @@ struct BridgeMenuView: View {
         section("Concert") {
             let strips = server.show.strips
             let inputs = strips.filter { $0.ref.kind == .input }.count
+            let instruments = strips.filter { $0.ref.kind == .instrument }.count
             let fx = strips.filter { $0.ref.kind == .fx }.count
             let outputs = strips.filter { $0.ref.kind == .output }.count
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(server.show.concertPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "\(server.show.name).concert")
                         .font(.callout)
-                    Text("\(inputs) input\(inputs == 1 ? "" : "s") · \(fx) FX return\(fx == 1 ? "" : "s") · \(outputs) output\(outputs == 1 ? "" : "s") · \(server.show.patches.count) patch\(server.show.patches.count == 1 ? "" : "es")")
+                    Text("\(inputs) input\(inputs == 1 ? "" : "s") · \(instruments) instrument\(instruments == 1 ? "" : "s") · \(fx) FX return\(fx == 1 ? "" : "s") · \(outputs) output\(outputs == 1 ? "" : "s") · \(server.show.patches.count) patch\(server.show.patches.count == 1 ? "" : "es")")
                         .font(.caption).foregroundStyle(.secondary)
                     Text("\(server.valueCount) values cached · \(server.confirmedCount) confirmed by MainStage")
                         .font(.caption).foregroundStyle(.secondary)

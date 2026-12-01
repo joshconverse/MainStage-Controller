@@ -140,6 +140,9 @@ public enum FOHProtocol {
         public static let pluginLearnCheck = "/foh/plugin/learn/check"
         /// client → bridge: `,s pluginName ,i parameterIndex` — forget a learned parameter.
         public static let pluginLearnForget = "/foh/plugin/learn/forget"
+        /// client → bridge: `,s stripKey` — send that strip's Play learn signal, for a hand-made Assign & Map of its
+        /// Playback's Play button (see `PlaybackPlugin`). Bridge replies `ack`; it reads the result when MainStage saves.
+        public static let playbackLearn = "/foh/playback/learn"
     }
 
     /// Program Change status byte for "FOH Global" ch 1.
@@ -219,6 +222,9 @@ public struct BridgeStatus: Codable, Hashable, Sendable {
     public var outputTap: String?
     /// Names of the strips whose FOH Meter plugin is sending levels right now (nil from older bridges).
     public var pluginMeters: [String]?
+    /// Keys of strips with controls the concert doesn't have yet (added since the last MainStage update): they work
+    /// once MainStage has quit (the bridge writes them then) and reopened. nil when there are none.
+    public var pendingStrips: [String]?
     /// Average MainStage echo round trip, once feedback has been seen.
     public var echoRTTms: Double?
     /// The MainStage assignment sync in one line ("Up to date · checked 9:41", "3 changes waiting — quit MainStage

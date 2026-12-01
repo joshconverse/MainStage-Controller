@@ -21,6 +21,7 @@ struct ChannelsView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         stripGroup("Inputs", kind: .input, add: "Add input")
+                        stripGroup("Instruments", kind: .instrument, add: "Add instrument")
                         stripGroup("FX returns", kind: .fx, add: "Add FX return")
                         sendsGroup
                         stripGroup("Outputs", kind: .output, add: "Add output")
@@ -246,6 +247,9 @@ struct StripConfigRow: View {
     private var typeText: String {
         switch strip.ref.kind {
         case .input: return "Input \(strip.ref.slot) · \(strip.stereo ? "stereo" : "mono")"
+        case .instrument:
+            let scenes = strip.mainStage?.scenes ?? []
+            return "Instrument \(strip.ref.slot)" + (scenes.isEmpty ? "" : " · in \(scenes.joined(separator: ", "))")
         case .fx: return "FX return \(strip.ref.slot)"
         case .output: return "Output \(strip.ref.slot)\(strip.stereo ? " · stereo" : "")"
         case .master: return "Master"

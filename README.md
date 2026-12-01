@@ -14,6 +14,11 @@
   - Strips grouped as inputs, FX returns and outputs.
   - Each strip has meters (input via the bridge, FX returns via the FOH Meter plugin, outputs via a MainStage tap), a mini EQ, G/C/insert badges, pan, mute/solo and a fader.
   - Sends-on-faders, a guarded master (hold to arm), click and tempo.
+  - **Every MainStage channel strip appears by itself**: inputs, instruments (a Playback pad, the metronome), FX returns
+    and outputs, whenever the bridge reads the concert. A strip that exists in some patches only (a song's "Pads") is one
+    channel mapped in each of them, and it shows on the mixer while one of those patches is selected. A strip with
+    MainStage's Playback on it has a PLAY button. A channel the bridge picked up from a MainStage save shows
+    "RESTART MAINSTAGE" until MainStage has quit (the bridge writes its controls then) and reopened.
 - **Channel**
   - **EQ**: built from the strip's binding (SSL bands for Lead vox and Guitar), with an RTA overlay.
   - **Dynamics**: SSL compressor and expander/gate.
@@ -95,9 +100,17 @@ Tools/install-bridge.sh
 
 Without them, everything still works, just without meters. Pick the audio interface once in the menu's **Input** picker; the bridge remembers it and picks it up whenever it's plugged in.
 
-**FX return meters:** install FOH Meter, then in MainStage insert **Audio Units › FOH Remote › FOH Meter** as the last
-plugin on each FX return (e.g. VRB Return) and save the concert. The bridge menu and the iPad's Connection screen list the
-strips it hears from. Run the script again after changing the plugin, and bump its `version` in `project.yml`.
+**Playback's Play:** MainStage doesn't publish which of Playback's parameters is Play, so it takes one hand-made Assign & Map.
+Tap SET UP on a Playback strip and follow the steps: Assign & Map in MainStage, tap Send learn signal, click Playback's
+Play button, then save. The bridge learns the parameter, and every Playback strip gets it the next time MainStage quits.
+Faders, mutes and sends work without this.
+
+**FX return meters:** install FOH Meter, then insert **Audio Units › FOH Remote › FOH Meter** once by hand, as the last
+plugin on one FX return, and save. That gives the bridge a copy MainStage wrote itself. From then on, whenever MainStage
+quits, the bridge adds FOH Meter as the last insert on every FX return that doesn't have it yet. On the first run that's
+all of them; after that only new ones, so a return you take it off stays without. The bridge menu and the iPad's
+Connection screen list the strips FOH Meter is sending from. Run the script again after changing the plugin, and bump
+its `version` in `project.yml`.
 
 ```bash
 Tools/install-meter.sh

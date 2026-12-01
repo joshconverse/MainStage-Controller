@@ -16,7 +16,9 @@ For every bound role this does what one Assign & Map does (see CONCERT_FORMAT.md
   - the empty UI-data record in the patch and concert data.plist.
 It is a sync, not just an append: addresses already assigned are kept when their mapping matches, re-pointed
 when it doesn't (a plugin moved slot), and hidden controls on the plugin ports ("FOH Plugins …") that nothing
-wants any more are removed. Assignments on the other ports are never removed: they may be the user's own.
+wants any more are removed. Our controls MainStage never attached (missing from the .cst table) are replaced
+with fresh ones, or removed if nothing wants them. Assignments on the other ports are never removed otherwise:
+they may be the user's own.
 It never touches SRC and refuses to overwrite DST. --in-place writes a hidden sibling copy, moves the original
 into --backup-dir and puts the copy in its place, so nothing is deleted.
 """
@@ -59,6 +61,9 @@ MASTER_MUTE_ACTION = 8   # MainStage's "Master Mute" action (learned from a hand
 # 11 Panic and 15 Patch Number are confirmed by Apple's concerts and Church FOH Live 2.
 RECORD_ACTION = 26
 PLUGIN_PORT_PREFIX = "FOH Plugins"   # ports whose hidden controls are all ours, so stale ones may be removed
+# Addresses FOH Remote once assigned and no longer does: our controls there are removed when nothing wants them.
+# FOH Global ch 1 CC 48/49 were the top-bar Pads controls (2026-11-29), replaced by instrument strips.
+RETIRED = {("FOH Global", 1, 48), ("FOH Global", 1, 49)}
 
 
 class Skip(Exception):
@@ -175,12 +180,13 @@ class Layout:
 
 class ChannelStripFile:
     """A channel-strip .cst: a run of chunks, each a 36-byte header (tag, …, u32 id at +18, u64 payload length
-    at +28) and its payload. Chunks 0x0d and 0x0e carry the patch's mapping table as two NSKeyedArchiver
-    bplists, each wrapped in a 20-byte sub-header (u32 bplist length at +16) and a 16-byte trailer, a fresh
-    time-based UUID per write."""
+    at +28) and its payload. Two adjacent chunks carry the patch's mapping table as NSKeyedArchiver bplists, each
+    wrapped in a 20-byte sub-header (u32 bplist length at +16) and a 16-byte trailer, a fresh time-based UUID per
+    write: the mappings, then the lookup. They're found by content (`table_ids`), not by number: they were 0x0d and
+    0x0e until a concert had them at 0x0e and 0x0f (2026-11-29), and a writer looking for 0x0d then found no
+    table and wrote assignments MainStage dropped."""
 
     HEADER = 36
-    MAPPINGS, LOOKUP = 0x0D, 0x0E
 
     def __init__(self, path):
         self.path = path
@@ -194,10 +200,45 @@ class ChannelStripFile:
             o += self.HEADER + length
         if o != len(data):
             raise ValueError("%s: unexpected chunk layout" % path)
+        self.mappings_id, self.lookup_id = self.table_ids()
+
+    @staticmethod
+    def _id(header):
+        return struct.unpack_from("<I", header, 18)[0]
+
+    @staticmethod
+    def _archive_of(payload):
+        if len(payload) < 20:
+            return None
+        n = struct.unpack_from("<I", payload, 16)[0]
+        if not 0 < n <= len(payload) - 20:
+            return None
+        try:
+            archive = plistlib.loads(payload[20:20 + n])
+        except Exception:
+            return None
+        return archive if isinstance(archive, dict) and "$objects" in archive and "$top" in archive else None
+
+    def table_ids(self):
+        """(mappings id, lookup id) of the mapping table, or (None, None): the lookup is the archive whose dictionary
+        holds IdentityIndexLookup, and the mappings are the chunk just before it."""
+        for i, (header, payload) in enumerate(self.chunks):
+            archive = self._archive_of(payload)
+            if archive is None or i == 0:
+                continue
+            try:
+                objs = archive["$objects"]
+                top = objs[archive["$top"]["dictionary"].data]
+                names = [objs[k.data] for k in top["NS.keys"]]
+            except Exception:
+                continue
+            if "IdentityIndexLookup" in names:
+                return self._id(self.chunks[i - 1][0]), self._id(header)
+        return None, None
 
     def _chunk(self, chunk_id):
         for c in self.chunks:
-            if struct.unpack_from("<I", c[0], 18)[0] == chunk_id:
+            if chunk_id is not None and self._id(c[0]) == chunk_id:
                 return c
         return None
 
@@ -232,8 +273,10 @@ class MappingTable:
 
     def __init__(self, cst):
         self.cst = cst
-        self.mappings = cst.archive(ChannelStripFile.MAPPINGS)
-        self.lookup = cst.archive(ChannelStripFile.LOOKUP)
+        if cst.lookup_id is None:
+            raise ValueError("%s has no mapping table" % cst.path)
+        self.mappings = cst.archive(cst.mappings_id)
+        self.lookup = cst.archive(cst.lookup_id)
         objs0, objs1 = self.mappings["$objects"], self.lookup["$objects"]
         self.table = objs0[self.mappings["$top"]["dictionary"].data]
         top1 = objs1[self.lookup["$top"]["dictionary"].data]
@@ -301,8 +344,8 @@ class MappingTable:
         self.index["NS.objects"].append(self.enc1.uid(Ref(n)))
 
     def save(self):
-        self.cst.set_archive(ChannelStripFile.MAPPINGS, self.mappings)
-        self.cst.set_archive(ChannelStripFile.LOOKUP, self.lookup)
+        self.cst.set_archive(self.cst.mappings_id, self.mappings)
+        self.cst.set_archive(self.cst.lookup_id, self.lookup)
         self.cst.save()
 
 
@@ -486,6 +529,13 @@ def spec_of(m):
             m.fields.get("kGInstIDKey"), bool(m.fields.get("rangeIsFlipped")))
 
 
+def unattached(m):
+    """True for a mapping MainStage never attached: it saves every mapping it attached with an input event (the
+    generic placeholder) and this one with none. Its control still echoes, but drives and reports nothing. That's
+    what a mapping written to data.plist but not to the .cst table becomes (see ChannelStripFile)."""
+    return m is not None and m.cls != CLASS_OF["action"] and "inputControlEvent" not in m.fields
+
+
 def target_of(row, channel_info, strip_key=""):
     """(class, param, slot, flipped, send_mute) for a role row, or raise Skip. Class "action" carries the action
     number in `param`."""
@@ -521,6 +571,18 @@ def target_of(row, channel_info, strip_key=""):
             return "baseplate", SEND_LEVEL_BASE + slot, None, False, False
         return "baseplate", SEND_MUTE_BASE + slot, None, True, True   # role is "send on"; MainStage's is mute
     raise Skip("unknown target %r" % t)
+
+
+def send_level_now(row, channel_info, cls, param):
+    """A new send-level control starts at the send's level in the concert, saved, so loading it can't move the send.
+    (Unsaved, it started at the bridge's cached value, and a send the bridge had cached as 0 went silent: 2026-11-29.)"""
+    if cls != "baseplate" or row.get("target") != "sendLevel":
+        return None
+    sends = channel_info.get("Channel_sends") or []
+    i = param - SEND_LEVEL_BASE - 1
+    send = sends[i] if 0 <= i < len(sends) and isinstance(sends[i], dict) else None
+    level = send.get("sendVolume") if send else None
+    return (True, float(level), float(level)) if isinstance(level, (int, float)) else None
 
 
 def saved_value_for(patch, cls, inst, slot, param, send_mute, flipped):
@@ -609,7 +671,7 @@ def write(assignments, src, dst, strips=None, dry_run=False, log=print, report=N
     taken = {k: name for k, (name, _auto) in owners.items()}
     ports = assignments["ports"]
     written, skipped, touched = [], [], set()
-    repointed, removed, kept = [], [], []
+    repointed, removed, kept, replaced = [], [], [], []
     # Every address an assignment uses, whether or not it's written this run (another strip, a skip): only plugin-port
     # controls at none of these are stale.
     wanted = {(ports[r["port"]]["source"], r["channel"], r["cc"]) for s in assignments["strips"] for r in s["roles"]
@@ -618,6 +680,36 @@ def write(assignments, src, dst, strips=None, dry_run=False, log=print, report=N
 
     def holder_of(identity_name):
         return next((p for p in holders if ("\x01IDENTITY:" + identity_name) in p.store), None)
+
+    def never_attached(name, holder=None):
+        """One of ours MainStage can't have loaded: missing from the holder's .cst table, or saved without an event.
+        Actions never go in the table, so they don't count."""
+        holder = holder or holder_of(name)
+        m = holder.mapping_of(name) if holder else None
+        if m is None or m.cls == CLASS_OF["action"]:
+            return False
+        table = holder.table()
+        return unattached(m) or (table is not None and table.index_of(name) is None)
+
+    def add_mapping(patch, identity_name, m):
+        """Register mapping `m` for a control in one patch (data.plist store and UI record, and its .cst table)."""
+        table = patch.table()
+        if table:
+            table.add(identity_name, m)
+        store_key = "\x01IDENTITY:" + identity_name
+        patch.store[store_key] = encode({"root": ns_array([m])})
+        patch.ui[store_key] = ui_record(store_key)
+        concert.ui[store_key] = ui_record(store_key)
+        touched.add(patch.path)
+
+    def remove_control(name):
+        """Take one of our hidden controls out of the layout and every patch."""
+        layout.remove(name)
+        for p in holders:
+            if ("\x01IDENTITY:" + name) in p.store or (p.table() and p.table().index_of(name) is not None):
+                p.remove_identity(name)
+                touched.add(p.path)
+        concert.ui.pop("\x01IDENTITY:" + name, None)
 
     for strip in assignments["strips"]:
         if strips and strip["key"] not in strips:
@@ -659,10 +751,34 @@ def write(assignments, src, dst, strips=None, dry_run=False, log=print, report=N
                 skipped.append((strip, row, str(e)))
                 continue
             want = (CLASS_OF[cls], param, slot, None if cls == "action" else inst, flipped)
+            shared = bool(row.get("shared")) and cls != "action"
+            if key in taken and shared:
+                # One control for every scene (the Pads controls): map it in this patch too, unless it already is or
+                # the concert level has it (a concert mapping would win in every patch).
+                name = taken[key]
+                first = holder_of(name)
+                if patch.mapping_of(name) is None and first is not None and first is not concert and patch is not concert:
+                    saved = saved_value_for(patch, cls, inst, slot, param, send_mute, flipped)
+                    value = row.get("value")
+                    if value is None:
+                        value = int(round(saved[1] * 127)) if saved else 0
+                    chan = Obj("MAChannelID", ["MAChannelID", "NSObject"], {"aliasIndex": Ref(calias), "type": Ref(ctype), "index": Ref(cindex)})
+                    event = controller(port_dict(port["source"], row["port"], True), row["channel"], row["cc"], value, "event")
+                    add_mapping(patch, name, mapping(cls, inst=inst, chan=chan, param=param, slot=slot, flipped=flipped,
+                                                     send_mute=send_mute, saved=saved, event=event))
+                    written.append((strip, row, cls, param, slot, name, saved is not None))
+                    continue
             if key in taken:
                 name, auto = owners.get(key, (taken[key], False))
-                holder = holder_of(name)
-                have = spec_of(holder.mapping_of(name)) if holder else None
+                holder = patch if shared and patch.mapping_of(name) is not None else holder_of(name)
+                existing = holder.mapping_of(name) if holder else None
+                if auto and never_attached(name, holder):
+                    # MainStage never took it: free the address so a fresh control (new identity) is added below.
+                    remove_control(name)
+                    taken.pop(key, None)
+                    replaced.append((strip, row, name))
+            if key in taken:
+                have = spec_of(existing)
                 if have == want:
                     kept.append((strip, row, name))
                     continue
@@ -696,7 +812,9 @@ def write(assignments, src, dst, strips=None, dry_run=False, log=print, report=N
                 touched.add(patch.path)
                 written.append((strip, row, cls, param, slot, identity_name, False))
                 continue
-            saved = saved_value_for(patch, cls, inst, slot, param, send_mute, flipped)
+            saved = saved_value_for(patch, cls, inst, slot, param, send_mute, flipped) or send_level_now(row, channel_info, cls, param)
+            if saved and saved[0] and row.get("target") == "sendLevel":
+                value = None   # the concert's level wins over the bridge's cache, which may never have heard this send
             if value is None:
                 value = int(round(saved[1] * 127)) if saved else 0
             identity_name = str(uuid.uuid4()).upper()
@@ -706,13 +824,7 @@ def write(assignments, src, dst, strips=None, dry_run=False, log=print, report=N
             event = controller(port_dict(port["source"], row["port"], True), row["channel"], row["cc"], value, "event")
             m = mapping(cls, inst=inst, chan=chan, param=param, slot=slot, flipped=flipped, send_mute=send_mute,
                         saved=saved, event=event)
-            table = patch.table()
-            if table:
-                table.add(identity_name, m)
-            store_key = "\x01IDENTITY:" + identity_name
-            patch.store[store_key] = encode({"root": ns_array([m])})
-            patch.ui[store_key] = ui_record(store_key)
-            concert.ui[store_key] = ui_record(store_key)
+            add_mapping(patch, identity_name, m)
             identity = Obj("WsPluginIdentity", None, {"uuidString": Ref(identity_name), "autogenerated": True})
             layout.add(identity, controller(src_port, row["channel"], row["cc"], value, "input"),
                        controller(dst_port, row["channel"], row["cc"], 0, "output"))
@@ -720,22 +832,21 @@ def write(assignments, src, dst, strips=None, dry_run=False, log=print, report=N
             touched.add(patch.path)
             written.append((strip, row, cls, param, slot, identity_name, saved is not None))
 
-    # Hidden controls on the plugin ports that nothing wants any more. Only those: they're always ours.
+    # Hidden controls nothing wants any more: ours on the plugin ports (they're always ours), and any of ours on another
+    # port that MainStage never attached (they drive nothing).
     plugin_uids = {p["source"] for name, p in ports.items() if name.startswith(PLUGIN_PORT_PREFIX) and p.get("source")}
+    retired = {(p["source"], ch, cc) for port, ch, cc in RETIRED for name, p in ports.items()
+               if name.startswith(port) and p.get("source")}
+    replaced_names = {n for *_x, n in replaced}
     for key, (name, auto) in owners.items():
-        if key in wanted or not auto or key[0] not in plugin_uids:
+        if key in wanted or not auto or name in replaced_names:
             continue
-        layout.remove(name)
-        for p in holders:
-            if ("\x01IDENTITY:" + name) in p.store or (p.table() and p.table().index_of(name) is not None):
-                p.remove_identity(name)
-                touched.add(p.path)
-        concert.ui.pop("\x01IDENTITY:" + name, None)
+        if key[0] not in plugin_uids and key not in retired and not never_attached(name):
+            continue
+        remove_control(name)
         taken.pop(key, None)
         removed.append((key, name))
 
-    if report is not None:
-        report.update(repointed=repointed, removed=removed, kept=kept)
     if not dry_run:
         layout.save()
         for p in patches.values():
@@ -746,7 +857,139 @@ def write(assignments, src, dst, strips=None, dry_run=False, log=print, report=N
         dump_plist(concert.path, concert.plist)
         if concert.path in touched and concert.table():
             concert.table().save()
+    # FOH Meter inserts last, on freshly read .cst files (a strip's file may also hold a mapping table saved above).
+    metered = add_meters(assignments.get("meters") or [], bundle, concert, patches, skipped, dry_run)
+    if report is not None:
+        report.update(repointed=repointed, removed=removed, kept=kept, replaced=replaced, metered=metered)
     return written, skipped
+
+
+# MARK: FOH Meter on FX returns
+#
+# How MainStage 4.3 stores an insert (decoded 2026-11-29 from Church FOH Live 2 and its backups):
+# - A strip's chunk ids follow one layout shared across the concert: send slots, the instrument slot, the insert slots
+#   (insert n is id base + n - 1, and a plugin chunk's u16 at payload +6 is its 0-based slot), the 192-byte settings
+#   chunk, then the mapping tables.
+# - The strip header (the first chunk) has a presence word per chunk id: u32 at payload 0x84 + 4 * id is 1 when it
+#   exists. Adding a plugin sets that word and nothing else.
+# - A plugin chunk starts with u32 0x1a8, has the byte-reversed component code at +0x84 and the channels at
+#   +0x51/+0x54/+0x76/+0x77/+0x9c, ends with a 16-byte time-based UUID and 4 zero bytes, and holds MainStage run-time
+#   indexes at +0x74/+0x92 that it tolerates stale.
+# The writer only clones a FOH Meter chunk MainStage itself wrote (one hand insert anywhere in the concert); it never
+# builds one, which MainStage hasn't been shown to load.
+FOH_METER_CODE = b"rHOF" + b"xfua" + b"rtMF"   # FOHr / aufx / FMtr, each byte-reversed
+PLUGIN_CHUNK_MAGIC = 0x1A8
+SETTINGS_CHUNK_LEN = 192
+
+
+def plugin_chunks(cst):
+    return [c for c in cst.chunks if c[0][:4] == b"UCuA" and len(c[1]) >= 0xB0
+            and struct.unpack_from("<I", c[1], 0)[0] == PLUGIN_CHUNK_MAGIC]
+
+
+def chunk_id(c):
+    return struct.unpack_from("<I", c[0], 18)[0]
+
+
+def plugin_slot(c):
+    return struct.unpack_from("<H", c[1], 6)[0]
+
+
+def is_foh_meter(c):
+    return bytes(c[1][0x84:0x90]) == FOH_METER_CODE
+
+
+def csts_in(folder):
+    out = []
+    for f in sorted(os.listdir(folder)):
+        if f.endswith(".cst"):
+            try:
+                out.append(ChannelStripFile(os.path.join(folder, f)))
+            except Exception:
+                continue
+    return out
+
+
+def meter_template(bundle):
+    """A FOH Meter chunk MainStage wrote, from any strip in the concert, or None."""
+    for dirpath, _dirs, _files in os.walk(os.path.join(bundle, "Concert.patch")):
+        for cst in csts_in(dirpath):
+            for c in plugin_chunks(cst):
+                if is_foh_meter(c):
+                    return c
+    return None
+
+
+def insert_base(csts):
+    """The id of insert slot 0, which every plugin in the folder agrees on, or None."""
+    bases = {chunk_id(c) - plugin_slot(c) for cst in csts for c in plugin_chunks(cst)}
+    return bases.pop() if len(bases) == 1 else None
+
+
+def add_meter(cst, base, template):
+    """Append a clone of `template` as the strip's last insert. Returns the channel count, or raises Skip."""
+    plugins = plugin_chunks(cst)
+    slot = max((plugin_slot(c) for c in plugins), default=-1) + 1
+    cid = base + slot
+    settings = next((chunk_id(c) for c in cst.chunks[1:] if c[0][:4] == b"UCuA" and len(c[1]) == SETTINGS_CHUNK_LEN
+                     and c not in plugins), None)
+    if settings is None or cid >= settings:
+        raise Skip("no free insert slot after its last plugin")
+    header = bytearray(cst.chunks[0][1])
+    if cst.chunks[0][0][:4] != b"OCuA" or len(header) < 0x84 + 4 * (cid + 1):
+        raise Skip("unexpected strip header")
+    if struct.unpack_from("<I", header, 0x84 + 4 * cid)[0]:
+        raise Skip("insert slot %d is marked as used" % (slot + 1))
+    last = max(plugins, key=plugin_slot, default=None)
+    channels = last[1][0x77] if last is not None and last[1][0x77] in (1, 2) else header[0x7B]
+    if channels not in (1, 2):
+        raise Skip("can't tell whether the strip is mono or stereo")
+    h, p = bytearray(template[0]), bytearray(template[1])
+    struct.pack_into("<I", h, 18, cid)
+    struct.pack_into("<Q", h, 28, len(p))
+    struct.pack_into("<H", p, 6, slot)
+    p[0x51] = p[0x54] = p[0x76] = p[0x77] = channels
+    struct.pack_into("<I", p, 0x9C, (struct.unpack_from("<I", p, 0x9C)[0] & ~0xFF) | channels)
+    p[-20:-4] = uuid.uuid1().bytes
+    struct.pack_into("<I", header, 0x84 + 4 * cid, 1)
+    cst.chunks[0][1] = bytes(header)
+    at = next((i for i, c in enumerate(cst.chunks) if i > 0 and c[0][:4] == b"UCuA" and chunk_id(c) > cid), len(cst.chunks) - 1)
+    cst.chunks.insert(at, [bytes(h), bytes(p)])
+    return channels
+
+
+def add_meters(targets, bundle, concert, patches, skipped, dry_run):
+    """Make sure each target strip ({key, name, mainStage}) has FOH Meter as an insert. Returns
+    [(key, "added" | "present", channels)]; strips it can't meter go into `skipped` with role "fohMeter"."""
+    out = []
+    template = meter_template(bundle) if targets else None
+    for t in targets:
+        link = t.get("mainStage") or {}
+        holder = concert if link.get("level") == "concert" else patches.get(link.get("patchName"))
+        row = {"role": "fohMeter"}
+        try:
+            _pos, info = holder.channel(link.get("stripName")) if holder else (None, None)
+            if info is None or not info.get("Filename"):
+                raise Skip("strip %r not found" % link.get("stripName"))
+            folder = os.path.dirname(holder.path)
+            path = os.path.join(folder, info["Filename"])
+            cst = ChannelStripFile(path)
+            if any(is_foh_meter(c) for c in plugin_chunks(cst)):
+                out.append((t["key"], "present", None))
+                continue
+            if template is None:
+                raise Skip("no FOH Meter in the concert to copy yet: insert it on one strip in MainStage, then save")
+            base = insert_base(csts_in(folder))
+            if base is None:
+                raise Skip("can't tell where this concert's inserts start")
+            channels = add_meter(cst, base, template)
+            if not dry_run:
+                cst.save()
+                ChannelStripFile(path)   # the chunk lengths still add up
+            out.append((t["key"], "added", channels))
+        except Skip as e:
+            skipped.append((t, row, str(e)))
+    return out
 
 
 def list_mappings(bundle):
@@ -784,7 +1027,7 @@ def sync_in_place(assignments, concert, backup_dir, keep=20, log=print):
     try:
         written, skipped = write(assignments, concert, work, log=log, report=report)
         report.update(written=written, skipped=skipped)
-        if not (written or report["repointed"] or report["removed"]):
+        if not (written or report["repointed"] or report["removed"] or any(m[1] == "added" for m in report["metered"])):
             shutil.rmtree(work)   # our own scratch copy
             report.update(changed=False, backup=None)
             return report
@@ -852,7 +1095,8 @@ def main(argv=None):
         signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))   # so a stopped run cleans up after itself
         r = sync_in_place(assignments, a.in_place, a.backup_dir)
         summary = {"changed": r["changed"], "backup": r["backup"], "written": len(r["written"]), "repointed": len(r["repointed"]),
-                   "removed": len(r["removed"]), "kept": len(r["kept"]),
+                   "removed": len(r["removed"]), "kept": len(r["kept"]), "replaced": len(r["replaced"]),
+                   "metered": [{"strip": k, "result": how, "channels": ch} for k, how, ch in r["metered"]],
                    "skipped": [{"strip": s["key"], "role": row["role"], "reason": why} for s, row, why in r["skipped"]]}
         print(json.dumps(summary, indent=1))
         if a.report:
@@ -874,8 +1118,12 @@ def main(argv=None):
                                                              where, "" if had_saved else "  (no saved value)"))
     if report.get("repointed"):
         print("\nRe-pointed %d (same address, new target)." % len(report["repointed"]))
+    if report.get("replaced"):
+        print("Replaced %d controls MainStage never attached." % len(report["replaced"]))
+    for key, how, ch in report.get("metered") or []:
+        print("FOH Meter on %s: %s%s" % (key, how, " (%s)" % ("stereo" if ch == 2 else "mono") if ch else ""))
     if report.get("removed"):
-        print("Removed %d stale plugin controls." % len(report["removed"]))
+        print("Removed %d stale controls." % len(report["removed"]))
     if skipped:
         print("\nSkipped %d:" % len(skipped))
         for strip, row, why in skipped:

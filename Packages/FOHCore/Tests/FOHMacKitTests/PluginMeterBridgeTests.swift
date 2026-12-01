@@ -108,4 +108,20 @@ final class PluginMeterBridgeTests: XCTestCase {
         while server.status.pluginMeters != nil && Date() < until { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
         XCTAssertNil(server.status.pluginMeters)
     }
+
+    func testAnInstanceKeepsItsStripWhenMainStageDropsItsName() {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("foh-plugin-meter-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var options = BridgeServer.Options()
+        options.store = BridgeStore(directory: directory)
+        options.discoverPlugins = false
+        options.enableMeters = false
+        options.portNameSuffix = " (unit)"
+        let server = BridgeServer(options: options)
+        server.receivePluginMeter(packet("Church > Botta Church", instance: 41, peakDB: [-6], rmsDB: [-9]))
+        server.receivePluginMeter(packet("", instance: 41, peakDB: [-6], rmsDB: [-9]))
+        XCTAssertEqual(server.pluginMeterBank.entries[41]?.stripKey, "fx/1", "the name it had before")
+        server.receivePluginMeter(packet("", instance: 42, peakDB: [-6], rmsDB: [-9]))
+        XCTAssertNil(server.pluginMeterBank.entries[42]?.stripKey, "a new nameless instance can't be placed")
+    }
 }

@@ -35,6 +35,9 @@ public struct AssignmentExport: Codable, Hashable, Sendable {
         public let bus: Int?
         /// The value on the wire right now (after `invert`), from the running bridge; nil when exported from a file.
         public let value: Int?
+        /// One control mapped in every patch that has this row (the scene Playback controls): the writer maps the
+        /// same hidden control in each patch instead of treating the address as taken.
+        public var shared: Bool? = nil
 
         /// What the concert has to contain for this row: its address and what it drives (not names or the value).
         var concertKey: String {
@@ -49,9 +52,18 @@ public struct AssignmentExport: Codable, Hashable, Sendable {
         public let roles: [Row]
     }
 
+    /// An FX return the writer should give FOH Meter (`ShowConfig.meterQueue`).
+    public struct MeterTarget: Codable, Hashable, Sendable {
+        public let key: String
+        public let name: String
+        public let mainStage: MainStageLink
+    }
+
     public let show: String
     public let ports: [String: PortIDs]
     public let strips: [StripRows]
+    /// nil in exports from before FOH Meter targets.
+    public let meters: [MeterTarget]?
 
     /// The ports' unique IDs as the bridge last saved them (for tools that run without a bridge).
     public static func savedPortIDs(suffix: String) -> [String: PortIDs] {
@@ -68,9 +80,21 @@ public struct AssignmentExport: Codable, Hashable, Sendable {
     public init(_ show: ShowConfig, values: [String: Int], suffix: String, ports: [String: PortIDs]) {
         self.show = show.name
         self.ports = ports
-        self.strips = show.strips.sorted { $0.ref < $1.ref }.map { strip -> StripRows in
-            let rows = show.binding(strip.ref).roles.values.sorted { $0.role.cc < $1.role.cc }.map { b -> Row in
+        self.meters = (show.meterQueue ?? []).compactMap { key in
+            guard let ref = StripRef(key: key), let strip = show.strip(ref), let link = strip.mainStage else { return nil }
+            return MeterTarget(key: key, name: strip.name, mainStage: link)
+        }
+        self.strips = show.strips.sorted { $0.ref < $1.ref }.flatMap { strip -> [StripRows] in
+            let rows = show.binding(strip.ref).roles.values.sorted { $0.role.cc < $1.role.cc }.compactMap { b -> Row? in
                 let address = AddressMap.address(strip.ref, b.role)
+                if b.parameterID == ChannelStripParameter.playbackPlay.id {
+                    // Playback's Play: a plugin parameter once a hand-made Assign & Map has taught its number.
+                    guard let play = show.playbackPlayParameter else { return nil }
+                    return .init(role: b.role.id, label: b.role.label, port: address.port.rawValue + suffix, channel: Int(address.channel),
+                                 cc: Int(address.cc), target: "plugin", pluginPosition: b.pluginPosition, pluginName: PlaybackPlugin.name,
+                                 parameterID: "\(play)", parameterName: PlaybackPlugin.playParameterName, kind: "toggle", invert: false,
+                                 bus: nil, value: values[FOHProtocol.valuePath(strip.ref, b.role)])
+                }
                 let bus = b.role.group == .send ? b.role.index.flatMap { n in show.sends.first { $0.index == n }?.busNumber } : nil
                 let value = values[FOHProtocol.valuePath(strip.ref, b.role)].map(b.wireValue)
                 return .init(role: b.role.id, label: b.role.label, port: address.port.rawValue + suffix, channel: Int(address.channel),
@@ -85,7 +109,15 @@ public struct AssignmentExport: Codable, Hashable, Sendable {
                       pluginName: strip.plugins.first { $0.position == c.position }?.name ?? "plugin \(c.position)",
                       parameterID: c.parameterID, parameterName: c.name, kind: "continuous", invert: false, bus: nil, value: values[c.path])
             }
-            return .init(key: strip.ref.key, name: strip.name, mainStage: strip.mainStage, roles: rows + pluginRows)
+            // A strip in several patches: the same controls in each, mapped once per patch on one hidden control.
+            guard let link = strip.mainStage, link.level == .patch, link.scenes.count > 1 else {
+                return [.init(key: strip.ref.key, name: strip.name, mainStage: strip.mainStage, roles: rows + pluginRows)]
+            }
+            let shared = (rows + pluginRows).map { row -> Row in var r = row; r.shared = true; return r }
+            return link.scenes.map { patch in
+                StripRows(key: strip.ref.key, name: "\(strip.name) (\(patch))",
+                          mainStage: MainStageLink(stripName: link.stripName, level: .patch, patchName: patch), roles: shared)
+            }
         }
     }
 
@@ -96,7 +128,7 @@ public struct AssignmentExport: Codable, Hashable, Sendable {
         Set(strips.flatMap { strip -> [String] in
             let link = strip.mainStage.map { "\($0.level.rawValue)/\($0.patchName ?? "")/\($0.stripName)" } ?? "-"
             return strip.roles.map { row in "\(strip.key) \(link) \(row.concertKey)" }
-        })
+        } + (meters ?? []).map { "\($0.key) \($0.mainStage.level.rawValue)/\($0.mainStage.patchName ?? "")/\($0.mainStage.stripName) FOH Meter" })
     }
 
     /// A digest of what the concert must contain (values and names left out, port IDs in): when it changes, the

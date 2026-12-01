@@ -11,12 +11,19 @@ public struct MainStageLink: Codable, Hashable, Sendable {
     public var stripName: String
     public var level: Level
     public var patchName: String?
+    /// Every patch with a strip of this name (patch level), when there's more than one: one FOH strip drives them all,
+    /// and the iPad shows it only while one of them is selected.
+    public var patchNames: [String]?
 
-    public init(stripName: String, level: Level, patchName: String? = nil) {
+    public init(stripName: String, level: Level, patchName: String? = nil, patchNames: [String]? = nil) {
         self.stripName = stripName
         self.level = level
         self.patchName = patchName
+        self.patchNames = patchNames
     }
+
+    /// The patches this strip is in (empty at concert level).
+    public var scenes: [String] { level == .concert ? [] : patchNames ?? patchName.map { [$0] } ?? [] }
 }
 
 /// An Audio Unit component id, as four-character codes ("aufx", "SCHM", "ksWV").
@@ -138,6 +145,47 @@ public struct PatchInfo: Codable, Hashable, Sendable, Identifiable {
         self.name = name
         self.programChange = programChange
     }
+
+    /// MainStage shows a patch with no name as "Untitled Patch".
+    public var displayName: String { name.isEmpty ? "Untitled Patch" : name }
+}
+
+/// MainStage's Playback plugin (a pad or backing track on an instrument strip). Its Play / Stop isn't in any table
+/// MainStage ships, so one hand-made Assign & Map teaches it (`ShowConfig.playbackPlayParameter`).
+public enum PlaybackPlugin {
+    public static let name = "Playback"
+    /// The learned parameter (`ShowConfig.learnedParameters["Playback"]`) a strip's play button drives.
+    public static let playParameterName = "Play / Stop"
+}
+
+extension Strip {
+    /// FOH Meter (Apps/FOHMeter) is one of its inserts.
+    public var hasFOHMeter: Bool {
+        plugins.contains { $0.component.map { $0.subtype == "FMtr" && $0.manufacturer == "FOHr" } ?? false }
+    }
+
+    /// Insert position of MainStage's Playback plugin on this strip, if it has one.
+    public var playbackPosition: Int? {
+        plugins.first { $0.name == PlaybackPlugin.name && $0.component == nil }?.position
+    }
+}
+
+extension ShowConfig {
+    /// MainStage's parameter number for Playback's Play / Stop, once a hand-made Assign & Map has taught it.
+    public var playbackPlayParameter: Int? {
+        learnedParameters[PlaybackPlugin.name]?.first { $0.name == PlaybackPlugin.playParameterName }?.index
+    }
+
+    public var currentPatchName: String? {
+        currentPatch.flatMap { patches.indices.contains($0) ? patches[$0].name : nil }
+    }
+
+    /// Strips that live in some patches only (MainStage patch level) show while one of their patches is selected;
+    /// everything else always.
+    public func isInCurrentScene(_ strip: Strip) -> Bool {
+        guard let link = strip.mainStage, link.level == .patch, let current = currentPatchName else { return true }
+        return link.scenes.contains(current)
+    }
 }
 
 public struct ShowConfig: Codable, Hashable, Sendable {
@@ -167,6 +215,10 @@ public struct ShowConfig: Codable, Hashable, Sendable {
     public var learnedParameters: [String: [LearnedParameter]] = [:]
     /// Controls waiting for their hand-made Assign & Map in MainStage.
     public var pendingLearns: [PendingLearn] = []
+    /// FX returns waiting for FOH Meter, their only meter source: the concert writer adds it as their last insert when
+    /// MainStage is closed. nil until the first concert merge, which queues every FX return without it; after that only
+    /// new ones, so a strip someone took it off stays without.
+    public var meterQueue: [String]?
     /// The show format this was written in (1 for shows from before the field). A bridge that finds a newer format
     /// than it knows won't save over it: an old build would drop what it can't read (plugin controls, learns…).
     public var formatVersion: Int = ShowConfig.currentFormatVersion
@@ -194,7 +246,7 @@ public struct ShowConfig: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case name, strips, sends, bindings, patches, currentPatch, concertPath, faderCalibration, stripOrder, customTemplates
-        case pluginControls, pluginSelections, learnedParameters, pendingLearns, formatVersion
+        case pluginControls, pluginSelections, learnedParameters, pendingLearns, formatVersion, meterQueue
     }
 
     /// Tolerates show files written before newer fields existed.
@@ -214,6 +266,7 @@ public struct ShowConfig: Codable, Hashable, Sendable {
         pluginSelections = try c.decodeIfPresent([String: PluginSelection].self, forKey: .pluginSelections) ?? [:]
         learnedParameters = try c.decodeIfPresent([String: [LearnedParameter]].self, forKey: .learnedParameters) ?? [:]
         pendingLearns = try c.decodeIfPresent([PendingLearn].self, forKey: .pendingLearns) ?? []
+        meterQueue = try c.decodeIfPresent([String].self, forKey: .meterQueue)
         formatVersion = try c.decodeIfPresent(Int.self, forKey: .formatVersion) ?? 1
     }
 

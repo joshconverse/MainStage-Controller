@@ -81,7 +81,12 @@ extension BridgeServer {
 
     /// Main thread (the receiver's queue).
     func receivePluginMeter(_ packet: PluginMeterPacket) {
-        let strip = show.stripForPluginMeter(contextName: packet.contextName)
+        // MainStage sometimes hands an instance an empty name (seen 2026-11-29): it keeps the strip its name matched.
+        let named = packet.contextName.trimmingCharacters(in: .whitespaces).isEmpty ? nil
+            : show.stripForPluginMeter(contextName: packet.contextName)
+        let strip = named ?? pluginMeterInstanceStrips[packet.instance].flatMap { StripRef(key: $0) }.flatMap { show.strip($0) }
+            ?? show.stripForPluginMeter(contextName: packet.contextName)
+        if let named { pluginMeterInstanceStrips[packet.instance] = named.id }
         pluginMeterBank.add(packet, stripKey: strip?.id, now: ProcessInfo.processInfo.systemUptime)
         frameDirty = true
         let resolution = strip.map { "→ \($0.name) (\(packet.peak.count) ch)" }

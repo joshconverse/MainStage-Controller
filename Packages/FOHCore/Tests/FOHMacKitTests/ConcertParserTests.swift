@@ -86,7 +86,7 @@ final class ConcertParserTests: XCTestCase {
         XCTAssertEqual(merged.strip(.input(1))?.name, "Lead vox")
         XCTAssertEqual(merged.strip(.input(1))?.processing.eq, 3)
         XCTAssertEqual(merged.strip(.input(2))?.name, "Guitar")
-        XCTAssertFalse(merged.strips.contains { $0.name == "Metronome" })
+        XCTAssertEqual(merged.strips.first { $0.name == "Metronome" }?.ref.kind, .instrument)   // every MainStage strip
         XCTAssertEqual(merged.patches.map(\.name), ["Song One"])
         XCTAssertEqual(merged.concertPath, fixture.path)
     }

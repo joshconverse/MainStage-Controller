@@ -316,12 +316,121 @@ final class Phase2ContractTests: XCTestCase {
         XCTAssertEqual(bass.processing.eq, 1)                        // SSL suggested for EQ/Dyn/Trim
         XCTAssertEqual(bass.hardwareIO, "In 3")
         XCTAssertNotNil(merged.strip(.fx(2)))                        // Delay aux added
-        XCTAssertFalse(merged.strips.contains { $0.name == "Metronome" })
+        XCTAssertEqual(merged.strips.first { $0.name == "Metronome" }?.ref.kind, .instrument)   // instruments too
 
         XCTAssertEqual(merged.sends.first { $0.busNumber == 5 }?.existsInConcert, true)   // Delay bus now real
         XCTAssertEqual(merged.sends.first { $0.busNumber == 2 }?.existsInConcert, false)  // Mon 1 still missing
         XCTAssertEqual(merged.patches.count, 2)
         XCTAssertEqual(merged.concertPath, "/x/Church.concert")
+    }
+
+    func testConcertMergeFollowsAStripRenamedInMainStage() {
+        var show = ShowConfig.church
+        show.strips.append(Strip(ref: .fx(2), name: "Aux 5", color: .blue,
+                                 mainStage: MainStageLink(stripName: "Aux 5", level: .concert), hardwareIO: "Bus 2"))
+        show.sends[0] = SendBus(index: 1, name: "Aux 5", busNumber: 2, existsInConcert: true)
+        func concert(_ auxes: [(String, String)]) -> ConcertInfo {
+            ConcertInfo(name: "Church", path: "/x/Church.concert",
+                        strips: [.init(name: "Botta Church", kind: .aux, level: .concert, stereo: true, input: "Bus 1")]
+                            + auxes.map { .init(name: $0.0, kind: .aux, level: .concert, input: $0.1) }, patches: [])
+        }
+
+        let renamed = show.merged(with: concert([("Monitor", "Bus 2")]))
+        let monitor = renamed.strip(.fx(2))!                          // same slot: its MIDI assignments still apply
+        XCTAssertEqual(monitor.name, "Monitor")
+        XCTAssertEqual(monitor.mainStage?.stripName, "Monitor")
+        XCTAssertNil(renamed.strip(.fx(3)), "no duplicate strip")
+        XCTAssertEqual(renamed.sends.first { $0.busNumber == 2 }?.name, "Monitor")
+
+        show.strips[show.strips.count - 1].name = "Mons"               // a name chosen in the app is the user's
+        XCTAssertEqual(show.merged(with: concert([("Monitor", "Bus 2")])).strip(.fx(2))?.name, "Mons")
+
+        // Not a rename: a different bus, or two vanished strips it could be.
+        XCTAssertNotNil(show.merged(with: concert([("Monitor", "Bus 3")])).strip(.fx(3)))
+        show.strips.append(Strip(ref: .fx(3), name: "Aux 6", color: .blue,
+                                 mainStage: MainStageLink(stripName: "Aux 6", level: .concert), hardwareIO: "Bus 2"))
+        let ambiguous = show.merged(with: concert([("Monitor", "Bus 2")]))
+        XCTAssertEqual(ambiguous.strip(.fx(4))?.mainStage?.stripName, "Monitor")
+        XCTAssertEqual(ambiguous.strip(.fx(2))?.mainStage?.stripName, "Aux 5")
+    }
+
+    func testEveryMainStageStripIsImportedAndSceneStripsFollowTheScene() {
+        let playback = [PluginRef(position: 1, name: "Playback")]
+        let concert = ConcertInfo(name: "Church", path: "/x/Church.concert", strips: [
+            .init(name: "Metronome", kind: .instrument, level: .concert, stereo: true, output: "Out 1-2",
+                  plugins: [PluginRef(position: 1, name: "Klopfgeist")]),
+            .init(name: "Pads", kind: .instrument, level: .patch, patchName: "O Come", stereo: true, output: "Out 1-2", plugins: playback),
+            .init(name: "Keys", kind: .instrument, level: .patch, patchName: "King of Kings", plugins: [PluginRef(position: 1, name: "Sampler")]),
+            .init(name: "Pads", kind: .instrument, level: .patch, patchName: "King of Kings", stereo: true, output: "Out 1-2", plugins: playback),
+        ], patches: [PatchInfo(index: 0, name: "O Come", programChange: 0), PatchInfo(index: 1, name: "King of Kings", programChange: 1),
+                     PatchInfo(index: 2, name: "", programChange: 2)])
+        var show = ShowConfig.church.merged(with: concert)
+
+        let instruments = show.ordered(.instrument)
+        XCTAssertEqual(instruments.map(\.name), ["Metronome", "Pads", "Keys"], "every MainStage strip, each once")
+        let pads = instruments[1]
+        XCTAssertEqual(pads.mainStage?.scenes, ["O Come", "King of Kings"])
+        XCTAssertEqual(instruments[2].mainStage?.scenes, ["King of Kings"])
+        XCTAssertEqual(instruments[0].mainStage?.scenes, [])
+        XCTAssertEqual(pads.playbackPosition, 1)
+        XCTAssertNil(instruments[0].playbackPosition)
+        XCTAssertEqual(AddressMap.address(pads.ref, .fader), MIDIAddress(port: .global, channel: UInt8(1 + pads.ref.slot), cc: 7))
+        XCTAssertEqual(StripRef.from(port: .global, channel: 2), .instrument(1))
+        XCTAssertEqual(StripRef.from(port: .global, channel: 1), .master)
+
+        show.currentPatch = 0                                                    // O Come
+        XCTAssertEqual(show.strips.filter(show.isInCurrentScene).map(\.name).filter { ["Metronome", "Pads", "Keys"].contains($0) },
+                       ["Metronome", "Pads"])
+        show.currentPatch = 1                                                    // King of Kings
+        XCTAssertTrue(show.isInCurrentScene(instruments[2]))
+        show.currentPatch = 2
+        XCTAssertFalse(show.isInCurrentScene(pads), "a scene without Pads hides it")
+        XCTAssertEqual(show.patches[2].displayName, "Untitled Patch")
+
+        let defaults = StripBinding.channelStripDefaults(for: pads, sends: show.sends)
+        let play = defaults.first { $0.role == .playbackPlay }
+        XCTAssertEqual(play?.pluginPosition, 1)
+        XCTAssertEqual(play?.display(127), "Playing")
+        XCTAssertNil(StripBinding.channelStripDefaults(for: instruments[0], sends: show.sends).first { $0.role == .playbackPlay })
+        XCTAssertNil(StripBinding.channelStripDefaults(for: show.strip(.master)!, sends: show.sends).first { $0.role == .playbackPlay })
+
+        XCTAssertNil(show.playbackPlayParameter)
+        show.learnedParameters["Playback"] = [LearnedParameter(index: 4, name: "Play / Stop")]
+        XCTAssertEqual(show.playbackPlayParameter, 4)
+        show.bindings[pads.ref.key] = StripBinding(roles: Dictionary(uniqueKeysWithValues: defaults.map { ($0.role.id, $0) }))
+        XCTAssertFalse(LearnState.order(in: show).contains { $0.role == Role.playbackPlay.id }, "Play has its own learn")
+
+        // Merging again keeps one Pads, in the same slot.
+        let again = show.merged(with: concert)
+        XCTAssertEqual(again.ordered(.instrument).map(\.ref), instruments.map(\.ref))
+    }
+
+    func testFXReturnsAreQueuedForFOHMeterOnce() {
+        let meter = PluginRef(position: 3, name: "FOH Meter", component: AUComponentID(type: "aufx", subtype: "FMtr", manufacturer: "FOHr"))
+        func concert(_ auxes: [ConcertInfo.ChannelStrip]) -> ConcertInfo {
+            ConcertInfo(name: "Church", path: "/x/Church.concert", strips: auxes, patches: [])
+        }
+        let vrb = ConcertInfo.ChannelStrip(name: "Botta Church", kind: .aux, level: .concert, stereo: true, input: "Bus 1",
+                                           plugins: [PluginRef(position: 1, name: "Space Designer")])
+        let monitor = ConcertInfo.ChannelStrip(name: "Monitor", kind: .aux, level: .concert, input: "Bus 2")
+        var show = ShowConfig.church
+        XCTAssertNil(show.meterQueue)
+
+        show = show.merged(with: concert([vrb, monitor]))                    // first merge: every FX return without it
+        XCTAssertEqual(show.meterQueue, ["fx/1", "fx/2"])
+
+        var metered = vrb
+        metered.plugins.append(meter)
+        show = show.merged(with: concert([metered, monitor]))                // the writer (or a hand insert) added it
+        XCTAssertEqual(show.meterQueue, ["fx/2"])
+        XCTAssertTrue(show.strip(.fx(1))!.hasFOHMeter)
+
+        show = show.merged(with: concert([vrb, monitor]))                    // someone took it off again: left alone
+        XCTAssertEqual(show.meterQueue, ["fx/2"])
+
+        let delay = ConcertInfo.ChannelStrip(name: "Delay", kind: .aux, level: .concert, stereo: true, input: "Bus 5")
+        show = show.merged(with: concert([vrb, monitor, delay]))              // a new return joins
+        XCTAssertEqual(show.meterQueue, ["fx/2", "fx/3"])
     }
 
     func testSuggestedProcessing() {

@@ -89,6 +89,7 @@ extension Role {
         add("mix.trimOut", 9, .mix, .continuous, "Output trim")
         add("mix.pan", 10, .mix, .continuous, "Pan")
         add("transport.record", 4, .transport, .toggle, "Record")
+        add("playback.play", 48, .insert, .toggle, "Play")   // MainStage's Playback plugin, on strips that have one
 
         add("eq.on", 12, .eq, .toggle, "EQ on")
         add("eq.hpfOn", 13, .eq, .toggle, "HPF on")
@@ -154,6 +155,8 @@ extension Role {
     public static let pan = byID["mix.pan"]!
     /// MainStage's Record (the concert recording): an action, mapped on the Master strip.
     public static let record = byID["transport.record"]!
+    /// Play / Stop of MainStage's Playback plugin, on strips that have one.
+    public static let playbackPlay = byID["playback.play"]!
     public static let eqOn = byID["eq.on"]!
     public static let dynOn = byID["dyn.on"]!
 

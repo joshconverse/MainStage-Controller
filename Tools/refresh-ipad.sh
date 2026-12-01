@@ -110,7 +110,27 @@ notify_if_urgent() {
     fi
 }
 
-if ! xcrun devicectl device info details --device "$DEVICE" --timeout 30 >/dev/null 2>&1; then
+# Reachable = CoreDevice can open a tunnel to it now ("info details" answers from its cache even when it can't).
+reachable() {
+    local json; json=$(mktemp)
+    xcrun devicectl list devices --timeout 30 --json-output "$json" >/dev/null 2>&1 || true
+    /usr/bin/python3 -I - "$json" "$DEVICE" <<'PY'
+import json, sys
+try:
+    devices = json.load(open(sys.argv[1]))["result"]["devices"]
+except Exception:
+    sys.exit(1)
+for d in devices:
+    if d.get("hardwareProperties", {}).get("udid") == sys.argv[2]:
+        sys.exit(0 if d.get("connectionProperties", {}).get("tunnelState") not in (None, "unavailable") else 1)
+sys.exit(1)
+PY
+    local ok=$?
+    rm -f "$json"
+    return $ok
+}
+
+if ! reachable; then
     result "iPad not reachable (asleep, or not on this Wi-Fi); will retry"
     notify_if_urgent "the iPad isn't reachable. Wake it on the same Wi-Fi as this Mac"
     exit 3
